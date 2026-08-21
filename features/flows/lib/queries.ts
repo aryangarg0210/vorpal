@@ -1,13 +1,19 @@
+import { eq } from "drizzle-orm"
 import { unstable_cache } from "next/cache"
+
+import { db } from "@/lib/db"
+import { workflows } from "@/lib/db/schema"
 
 import type { Workflow } from "./types"
 
-// Backend not implemented yet — these stand in for real fetchers.
-// Wrapped in unstable_cache now so, once wired to a real source, reads
-// are served from cache instead of hitting the backend on every request.
-
 const getSystemWorkflowsUncached = async (): Promise<Workflow[]> => {
-  return [];
+  const rows = await db.select().from(workflows).where(eq(workflows.isSystem, true))
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    editedAt: row.editedAt.toISOString(),
+    thumbnailUrl: row.thumbnailUrl ?? undefined,
+  }))
 }
 
 export const getSystemWorkflows = unstable_cache(
@@ -17,8 +23,13 @@ export const getSystemWorkflows = unstable_cache(
 )
 
 const getYourWorkflowsUncached = async (userId: string): Promise<Workflow[]> => {
-  void userId
-  return []
+  const rows = await db.select().from(workflows).where(eq(workflows.userId, userId))
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    editedAt: row.editedAt.toISOString(),
+    thumbnailUrl: row.thumbnailUrl ?? undefined,
+  }))
 }
 
 export const getYourWorkflows = unstable_cache(
