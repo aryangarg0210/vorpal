@@ -1,6 +1,10 @@
 import { clerkMiddleware } from "@clerk/nextjs/server"
 
-export default clerkMiddleware()
+const PUBLIC_ROUTES = ["/", "/sign-in(.*)", "/sign-up(.*)", "/api/webhook/clerk"]
+
+export default clerkMiddleware({
+  publicRoutes: PUBLIC_ROUTES,
+})
 
 export const config = {
   matcher: [
