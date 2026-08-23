@@ -2,12 +2,14 @@ import { createRequire } from "node:module";
 
 import { defineConfig } from "drizzle-kit";
 
+import { config } from "./configs/config";
+
 const require = createRequire(import.meta.url);
 const { loadEnvConfig } = require("@next/env");
 
 loadEnvConfig(process.cwd());
 
-if (!process.env.DATABASE_URL_UNPOOLED) {
+if (!config.database.urlUnpooled) {
   throw new Error("DATABASE_URL_UNPOOLED is not set");
 }
 
@@ -16,6 +18,6 @@ export default defineConfig({
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL_UNPOOLED,
+    url: config.database.urlUnpooled,
   },
 });
