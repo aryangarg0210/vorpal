@@ -1,10 +1,18 @@
 import { notFound } from "next/navigation"
 import { auth } from "@clerk/nextjs/server"
 import type { Metadata } from "next"
+import { Play } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
 import { WorkflowError } from "@/features/flows/lib/errors"
 import { getActiveOrgId, getWorkflowById } from "@/features/flows/lib/queries"
 import { WorkflowCanvas } from "@/features/flows/ui/canvas/workflow-canvas"
+import { WorkflowOverview } from "@/features/flows/ui/components/workflow-overview"
+import {
+  RightSidebar,
+  RightSidebarInset,
+  RightSidebarProvider,
+} from "@/features/flows/ui/right-sidebar"
 
 type WorkflowPageProps = {
   params: Promise<{ id: string }>
@@ -54,5 +62,21 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
   // The canvas is a client component; the graph is handed to it as the initial
   // value only. Persisting edits back is a later change — this route still owns
   // loading and tenancy, and nothing below it talks to the database.
-  return <WorkflowCanvas graph={workflow.graph} />
+  return (
+    <RightSidebarProvider>
+      <RightSidebarInset
+        toolbar={
+          <Button size="sm">
+            <Play data-icon="inline-start" />
+            Run
+          </Button>
+        }
+      >
+        <WorkflowCanvas graph={workflow.graph} />
+      </RightSidebarInset>
+      <RightSidebar>
+        <WorkflowOverview />
+      </RightSidebar>
+    </RightSidebarProvider>
+  )
 }
