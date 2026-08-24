@@ -31,6 +31,12 @@
       "skillPath": "skills/core/clerk-setup/SKILL.md",
       "computedHash": "a9ece76543aa70afac58668ff05b31f06ab3854d088a47fc6e539061f632c8cf"
     },
+    "dagre-react-flow": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/dagre-react-flow/SKILL.md",
+      "computedHash": "b72bf7bf0e02b3573b464bc038bfac35d16fd5aa6af561cc6b8ab0a62fa39cda"
+    },
     "neon": {
       "source": "neondatabase/agent-skills",
       "sourceType": "github",
@@ -48,6 +54,42 @@
       "sourceType": "github",
       "skillPath": "skills/neon-postgres/SKILL.md",
       "computedHash": "9386efb7f97bd96f01d0c84f467e8e6e41be54f73cc1ece9c92f4f1dbd76f10f"
+    },
+    "react-flow": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/react-flow/SKILL.md",
+      "computedHash": "24daea215037828ec60608bf5952cd24ed55ff5512d65fc1d636bd0c0b188c5a"
+    },
+    "react-flow-advanced": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/react-flow-advanced/SKILL.md",
+      "computedHash": "a81a69fd93b7f91bac1b0c92b344051077928cba152fad8260dc01ea6d3a600e"
+    },
+    "react-flow-architecture": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/react-flow-architecture/SKILL.md",
+      "computedHash": "1f3f095e41847ba75f6d9cf1ee1f50e0383b6b1346551eb4149959b9716af6a8"
+    },
+    "react-flow-code-review": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/react-flow-code-review/SKILL.md",
+      "computedHash": "cc8ebd5147f6f8ccc7cef50af8a5cc01dcb0f5375bb9f8cb76b483e5885ac724"
+    },
+    "react-flow-implementation": {
+      "source": "existential-birds/beagle",
+      "sourceType": "github",
+      "skillPath": "plugins/beagle-react/skills/react-flow-implementation/SKILL.md",
+      "computedHash": "1066638aecc213a865695f63bd5abdd988468e87dec9d066465954d91a5e7664"
+    },
+    "reactflow-custom-nodes": {
+      "source": "thebushidocollective/han",
+      "sourceType": "github",
+      "skillPath": "plugins/frameworks/reactflow/skills/reactflow-custom-nodes/SKILL.md",
+      "computedHash": "55b66c857c972b70fc168b3fa2f0a805745832746b1fe32ca4e9c75424683b82"
     },
     "trigger-authoring-chat-agent": {
       "source": "triggerdotdev/skills",
