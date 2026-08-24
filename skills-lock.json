@@ -37,6 +37,12 @@
       "skillPath": "plugins/beagle-react/skills/dagre-react-flow/SKILL.md",
       "computedHash": "b72bf7bf0e02b3573b464bc038bfac35d16fd5aa6af561cc6b8ab0a62fa39cda"
     },
+    "liveblocks-best-practices": {
+      "source": "liveblocks/skills",
+      "sourceType": "github",
+      "skillPath": "skills/liveblocks-best-practices/SKILL.md",
+      "computedHash": "2b3daf7dda490867910431e73bc782b167159be668ac658977cc1fe5464d1d96"
+    },
     "neon": {
       "source": "neondatabase/agent-skills",
       "sourceType": "github",

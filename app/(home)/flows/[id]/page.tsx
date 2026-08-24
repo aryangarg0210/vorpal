@@ -4,9 +4,12 @@ import type { Metadata } from "next"
 import { Play } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { getOrCreateWorkflowRoom } from "@/lib/liveblocks/rooms"
 import { WorkflowError } from "@/features/flows/lib/errors"
 import { getActiveOrgId, getWorkflowById } from "@/features/flows/lib/queries"
+import { WorkflowAvatarStack } from "@/features/flows/ui/canvas/workflow-avatar-stack"
 import { WorkflowCanvas } from "@/features/flows/ui/canvas/workflow-canvas"
+import { WorkflowRoom } from "@/features/flows/ui/canvas/workflow-room"
 import { WorkflowOverview } from "@/features/flows/ui/components/workflow-overview"
 import {
   RightSidebar,
@@ -59,24 +62,43 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
 
   if (!workflow) notFound()
 
-  // The canvas is a client component; the graph is handed to it as the initial
-  // value only. Persisting edits back is a later change — this route still owns
-  // loading and tenancy, and nothing below it talks to the database.
+  // `auth()` is memoized per request, so this is the same call `loadWorkflow`
+  // already made rather than a second round trip.
+  const orgId = await getActiveOrgId()
+  if (!orgId) notFound()
+
+  // The room has to exist before the browser tries to join it: under ID token
+  // auth the room's own permissions decide who gets in, and a room that does
+  // not exist admits nobody. Creating it here — rather than at workflow-create
+  // time — also covers workflows that predate Liveblocks.
+  const roomId = await getOrCreateWorkflowRoom(workflow.id, orgId)
+
+  // The stored `graph` is handed down as a seed only. Once the room's storage
+  // has been written to, Liveblocks is the source of truth for the canvas and
+  // the jsonb column stops tracking it; syncing it back is a later change.
+  // The room wraps the whole route, not just the canvas: the toolbar floats
+  // over the canvas but is rendered by `RightSidebarInset` as its sibling, so
+  // the avatar stack can only read presence from up here.
   return (
-    <RightSidebarProvider>
-      <RightSidebarInset
-        toolbar={
-          <Button size="sm">
-            <Play data-icon="inline-start" />
-            Run
-          </Button>
-        }
-      >
-        <WorkflowCanvas graph={workflow.graph} />
-      </RightSidebarInset>
-      <RightSidebar>
-        <WorkflowOverview />
-      </RightSidebar>
-    </RightSidebarProvider>
+    <WorkflowRoom roomId={roomId}>
+      <RightSidebarProvider>
+        <RightSidebarInset
+          // Presence sits outside the toolbar's box — it says who is here, it
+          // is not something to click.
+          toolbarLeading={<WorkflowAvatarStack />}
+          toolbar={
+            <Button size="sm">
+              <Play data-icon="inline-start" />
+              Run
+            </Button>
+          }
+        >
+          <WorkflowCanvas graph={workflow.graph} />
+        </RightSidebarInset>
+        <RightSidebar>
+          <WorkflowOverview />
+        </RightSidebar>
+      </RightSidebarProvider>
+    </WorkflowRoom>
   )
 }

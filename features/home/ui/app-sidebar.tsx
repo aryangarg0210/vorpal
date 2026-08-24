@@ -3,10 +3,12 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
+  SidebarSeparator,
   SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
+import { AppOrgSwitcher } from "./components/app-org-switcher"
 import { AppSidebarNav } from "./components/app-sidebar-nav"
 import { AppUserMenu } from "./components/app-user-menu"
 
@@ -28,6 +30,14 @@ export function AppSidebar() {
           <AppSidebarNav />
         </SidebarContent>
         <SidebarFooter>
+          {/* Dropped entirely on the icon rail rather than shrunk to its
+              avatar: Clerk owns the trigger's internals, and at ~48px wide it
+              spilled past the rail. The switcher is reachable again one click
+              away, by expanding the sidebar. */}
+          <div className="flex flex-col gap-2 group-data-[collapsible=icon]:hidden">
+            <AppOrgSwitcher />
+            <SidebarSeparator className="mx-0" />
+          </div>
           <AppUserMenu />
         </SidebarFooter>
       </Sidebar>

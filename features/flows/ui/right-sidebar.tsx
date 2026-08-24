@@ -65,7 +65,7 @@ function useRightSidebar() {
  * is the only way to close.
  */
 function RightSidebarProvider({
-  defaultOpen = true,
+  defaultOpen = false,
   className,
   children,
   ...props
@@ -120,8 +120,12 @@ function RightSidebarInset({
   className,
   children,
   toolbar,
+  toolbarLeading,
   ...props
-}: ComponentProps<typeof ResizablePanel> & { toolbar?: ReactNode }) {
+}: ComponentProps<typeof ResizablePanel> & {
+  toolbar?: ReactNode
+  toolbarLeading?: ReactNode
+}) {
   return (
     <ResizablePanel
       data-slot="right-sidebar-inset"
@@ -130,7 +134,9 @@ function RightSidebarInset({
       {...props}
     >
       {children}
-      <RightSidebarToolbar>{toolbar}</RightSidebarToolbar>
+      <RightSidebarToolbar leading={toolbarLeading}>
+        {toolbar}
+      </RightSidebarToolbar>
     </ResizablePanel>
   )
 }
@@ -140,6 +146,9 @@ function RightSidebarInset({
  * place there. It sits above the canvas rather than in it, so it stays put
  * while the canvas pans and zooms.
  *
+ * Two zones: `leading` renders bare, and `children` render inside a bordered
+ * box. Only the box reads as a control surface.
+ *
  * The trigger is pinned last, and only while the sidebar is closed: once it is
  * open, the sidebar header carries the trigger instead, so there is never a
  * second one competing a few pixels away.
@@ -147,27 +156,37 @@ function RightSidebarInset({
 function RightSidebarToolbar({
   className,
   children,
+  leading,
   ...props
-}: ComponentProps<"div">) {
+}: ComponentProps<"div"> & { leading?: ReactNode }) {
   const { open } = useRightSidebar()
   const hasActions = Children.count(children) > 0
+  const hasBox = hasActions || !open
 
-  if (open && !hasActions) return null
+  if (!hasBox && !leading) return null
 
   return (
     <div
       data-slot="right-sidebar-toolbar"
       className={cn(
-        "absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border bg-background/80 p-1 shadow-sm backdrop-blur-sm",
+        "absolute top-3 right-3 z-10 flex items-center gap-2",
         className
       )}
       {...props}
     >
-      {children}
-      {hasActions && !open ? (
-        <Separator orientation="vertical" className="mx-0.5 h-5" />
+      {/* Rendered outside the box below. Things that are ambient rather than
+          actionable — who else is here — read as chrome about the canvas, not
+          as another control to press, so they get no border or surface. */}
+      {leading}
+      {hasBox ? (
+        <div className="flex items-center gap-1 rounded-lg border bg-background/80 p-1 shadow-sm backdrop-blur-sm">
+          {children}
+          {hasActions && !open ? (
+            <Separator orientation="vertical" className="mx-0.5 h-5" />
+          ) : null}
+          {open ? null : <RightSidebarTrigger />}
+        </div>
       ) : null}
-      {open ? null : <RightSidebarTrigger />}
     </div>
   )
 }

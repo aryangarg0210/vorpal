@@ -1,10 +1,7 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useState } from "react"
 import {
-  addEdge,
-  applyEdgeChanges,
-  applyNodeChanges,
   Background,
   BackgroundVariant,
   Controls,
@@ -12,12 +9,11 @@ import {
   ReactFlow,
   ReactFlowProvider,
   type ColorMode,
-  type Connection,
   type Edge,
-  type EdgeChange,
   type Node,
-  type NodeChange,
 } from "@xyflow/react"
+import { Cursors, useLiveblocksFlow } from "@liveblocks/react-flow"
+import { ClientSideSuspense } from "@liveblocks/react/suspense"
 import { useTheme } from "next-themes"
 
 // React Flow ships unstyled without this: nodes collapse and the drag targets
@@ -25,6 +21,7 @@ import { useTheme } from "next-themes"
 // renders the canvas keeps it in this route's bundle instead of every page's.
 import "@xyflow/react/dist/style.css"
 
+import { Spinner } from "@/components/ui/spinner"
 import type { WorkflowGraph } from "@/features/flows/lib/types"
 import { edgeTypes, nodeTypes } from "./node-types"
 import { exampleEdges, exampleNodes } from "./example-graph"
@@ -60,29 +57,23 @@ function Canvas({ graph }: WorkflowCanvasProps) {
   // Lazy initializer: the fallback graph is picked once on mount rather than
   // rebuilt on every render.
   const [initial] = useState(() => readGraph(graph))
-  const [nodes, setNodes] = useState<Node[]>(initial.nodes)
-  const [edges, setEdges] = useState<Edge[]>(initial.edges)
 
-  // The change-based handlers are the seam Liveblocks plugs into later: the
-  // same `changes` arrays that drive local state are what a shared storage
-  // mutation would consume, so nothing below has to be rewritten for it.
-  const onNodesChange = useCallback(
-    (changes: NodeChange[]) =>
-      setNodes((current) => applyNodeChanges(changes, current)),
-    []
-  )
-
-  const onEdgesChange = useCallback(
-    (changes: EdgeChange[]) =>
-      setEdges((current) => applyEdgeChanges(changes, current)),
-    []
-  )
-
-  const onConnect = useCallback(
-    (connection: Connection) =>
-      setEdges((current) => addEdge(connection, current)),
-    []
-  )
+  // Liveblocks Storage owns the graph from here on. These handlers are the same
+  // change-based ones React Flow always wants, except that applying a change
+  // writes it into the shared document — which is what makes another person's
+  // drag show up here, and what resolves two people dragging the same node.
+  //
+  // `initial` seeds the room only while its storage is still empty; on every
+  // later visit the stored document wins and these values are ignored. That
+  // makes the row in Postgres a seed, not a mirror — see the note in the route.
+  const { nodes, edges, onNodesChange, onEdgesChange, onConnect, onDelete } =
+    useLiveblocksFlow<Node, Edge>({
+      // Paired with the `ClientSideSuspense` in `WorkflowRoom`, so `nodes` and
+      // `edges` are arrays here rather than null-while-loading.
+      suspense: true,
+      nodes: { initial: initial.nodes },
+      edges: { initial: initial.edges },
+    })
 
   return (
     <ReactFlow
@@ -91,6 +82,9 @@ function Canvas({ graph }: WorkflowCanvasProps) {
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       onConnect={onConnect}
+      // Without this, deleting a node drops it locally but leaves it in
+      // Storage, and it reappears for everyone else.
+      onDelete={onDelete}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       fitView
@@ -99,6 +93,9 @@ function Canvas({ graph }: WorkflowCanvasProps) {
       <Background variant={BackgroundVariant.Dots} gap={16} size={1} />
       <Controls />
       <MiniMap pannable zoomable />
+      {/* Renders everyone else's pointer in canvas space, so cursors track the
+          diagram through pan and zoom instead of floating over the viewport. */}
+      <Cursors />
     </ReactFlow>
   )
 }
@@ -112,7 +109,21 @@ export function WorkflowCanvas({ graph }: WorkflowCanvasProps) {
       {/* Provider is hoisted above the canvas so toolbars and panels rendered
           as siblings can reach the same store through `useReactFlow`. */}
       <ReactFlowProvider>
-        <Canvas graph={graph} />
+        {/* Storage has to load before the canvas can render a single node, so
+            it waits here rather than in `WorkflowRoom` — that keeps the wait
+            local to the canvas and lets the toolbar paint immediately.
+            `ClientSideSuspense` rather than React's own: the suspense hooks
+            below throw when run on the server, and this always renders the
+            fallback there. */}
+        <ClientSideSuspense
+          fallback={
+            <div className="grid size-full place-items-center">
+              <Spinner className="size-5 text-muted-foreground" />
+            </div>
+          }
+        >
+          <Canvas graph={graph} />
+        </ClientSideSuspense>
       </ReactFlowProvider>
     </div>
   )
