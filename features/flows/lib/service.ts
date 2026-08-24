@@ -1,0 +1,205 @@
+import { decodeWorkflowCursor, encodeWorkflowCursor } from "./cursor"
+import { WorkflowError } from "./errors"
+import * as repository from "./repository"
+import type { WorkflowSummaryRow } from "./repository"
+import type {
+  WorkflowDetail,
+  WorkflowGraph,
+  WorkflowListOptions,
+  WorkflowPage,
+  WorkflowSummary,
+} from "./types"
+import {
+  assertOrgId,
+  assertWorkflowId,
+  normalizeLimit,
+  normalizeSearchTerm,
+  normalizeWorkflowName,
+  WORKFLOW_NAME_MAX_LENGTH,
+} from "./validation"
+
+/**
+ * Business rules for workflows: validation, tenancy assertions, and the
+ * mapping from database rows to the DTOs components consume. Throws
+ * `WorkflowError` for anything a user should see; the action layer turns those
+ * into results.
+ */
+
+const SYSTEM_WORKFLOW_LIMIT = 60
+
+const notFound = () =>
+  new WorkflowError("not_found", "That workflow no longer exists.")
+
+const toSummary = (row: WorkflowSummaryRow): WorkflowSummary => ({
+  id: row.id,
+  name: row.name,
+  editedAt: row.editedAt.toISOString(),
+  isSystem: row.isSystem,
+  thumbnailUrl: row.thumbnailUrl ?? undefined,
+})
+
+export async function getWorkflowById(
+  workflowId: string,
+  orgId: string
+): Promise<WorkflowDetail> {
+  const row = await repository.findWorkflowById(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId)
+  )
+  if (!row) throw notFound()
+
+  return {
+    ...toSummary(row),
+    orgId: row.orgId,
+    userId: row.userId,
+    createdAt: row.createdAt.toISOString(),
+    graph: row.graph as WorkflowGraph,
+  }
+}
+
+export async function getAllWorkflows(
+  orgId: string,
+  options: WorkflowListOptions = {}
+): Promise<WorkflowPage> {
+  const limit = normalizeLimit(options.limit)
+
+  const rows = await repository.listOrgWorkflows(assertOrgId(orgId), {
+    search: normalizeSearchTerm(options.search),
+    cursor: decodeWorkflowCursor(options.cursor),
+    limit,
+  })
+
+  // The repository asks for limit + 1; the extra row only tells us more exist.
+  const hasMore = rows.length > limit
+  const items = hasMore ? rows.slice(0, limit) : rows
+  const last = items[items.length - 1]
+
+  return {
+    items: items.map(toSummary),
+    nextCursor:
+      hasMore && last
+        ? encodeWorkflowCursor({ editedAt: last.cursorKey, id: last.id })
+        : null,
+  }
+}
+
+export async function getSystemWorkflows(): Promise<WorkflowSummary[]> {
+  const rows = await repository.listSystemWorkflows(SYSTEM_WORKFLOW_LIMIT)
+  return rows.map(toSummary)
+}
+
+export async function createWorkflow(input: {
+  orgId: string
+  userId: string
+  name?: string
+  graph?: WorkflowGraph
+}): Promise<WorkflowSummary> {
+  const row = await repository.insertWorkflow({
+    orgId: assertOrgId(input.orgId),
+    userId: input.userId,
+    name: normalizeWorkflowName(input.name),
+    graph: input.graph,
+  })
+
+  return toSummary(row)
+}
+
+export async function renameWorkflow(
+  workflowId: string,
+  orgId: string,
+  name: string
+): Promise<WorkflowSummary> {
+  const row = await repository.updateWorkflowName(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId),
+    normalizeWorkflowName(name)
+  )
+  // A null row means no row matched id + org + not-a-template. We do not
+  // distinguish "missing" from "someone else's" on purpose: telling a caller
+  // that an id exists but belongs to another org is itself a leak.
+  if (!row) throw notFound()
+
+  return toSummary(row)
+}
+
+export async function duplicateWorkflow(
+  workflowId: string,
+  orgId: string,
+  userId: string
+): Promise<WorkflowSummary> {
+  const row = await repository.copyWorkflow({
+    sourceId: assertWorkflowId(workflowId),
+    orgId: assertOrgId(orgId),
+    userId,
+    nameMaxLength: WORKFLOW_NAME_MAX_LENGTH,
+  })
+  if (!row) throw notFound()
+
+  return toSummary(row)
+}
+
+export async function deleteWorkflow(
+  workflowId: string,
+  orgId: string
+): Promise<{ id: string }> {
+  const row = await repository.deleteWorkflowById(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId)
+  )
+  if (!row) throw notFound()
+
+  return row
+}
+
+export async function setWorkflowThumbnail(
+  workflowId: string,
+  orgId: string,
+  thumbnailUrl: string | null
+): Promise<WorkflowSummary> {
+  if (thumbnailUrl !== null && !isHttpUrl(thumbnailUrl)) {
+    throw new WorkflowError("validation", "Enter a valid image URL.")
+  }
+
+  const row = await repository.updateWorkflowThumbnail(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId),
+    thumbnailUrl
+  )
+  if (!row) throw notFound()
+
+  return toSummary(row)
+}
+
+export async function saveWorkflowGraph(
+  workflowId: string,
+  orgId: string,
+  graph: WorkflowGraph
+): Promise<WorkflowSummary> {
+  if (!isWorkflowGraph(graph)) {
+    throw new WorkflowError("validation", "That workflow graph is not valid.")
+  }
+
+  const row = await repository.updateWorkflowGraph(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId),
+    graph
+  )
+  if (!row) throw notFound()
+
+  return toSummary(row)
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === "http:" || url.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+function isWorkflowGraph(value: unknown): value is WorkflowGraph {
+  if (typeof value !== "object" || value === null) return false
+  const graph = value as Partial<WorkflowGraph>
+  return Array.isArray(graph.nodes) && Array.isArray(graph.edges)
+}

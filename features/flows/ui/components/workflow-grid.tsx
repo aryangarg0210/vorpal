@@ -7,7 +7,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import type { Workflow } from "@/features/flows/lib/types"
+import type { WorkflowSummary } from "@/features/flows/lib/types"
 
 import { WorkflowCard } from "./workflow-card"
 
@@ -35,7 +35,7 @@ export function WorkflowGridEmpty({
 }
 
 type WorkflowGridProps = {
-  workflows: Workflow[]
+  workflows: WorkflowSummary[]
   empty: ReactNode
 }
 

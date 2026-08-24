@@ -1,20 +1,29 @@
+import Link from "next/link"
 import { Workflow as WorkflowIcon } from "lucide-react"
 
-import { formatEditedAt } from "@/features/flows/lib/format"
-import type { Workflow } from "@/features/flows/lib/types"
+import type { WorkflowSummary } from "@/features/flows/lib/types"
 
 import { WorkflowCardMenu } from "./workflow-card-menu"
-import { WorkflowCardOpenTrigger } from "./workflow-card-open-trigger"
+import { WorkflowCardName } from "./workflow-card-name"
 import { WorkflowThumbnailPicker } from "./workflow-thumbnail-picker"
 
 /**
- * Server component. The thumbnail and labels are rendered on the server; only
- * the open trigger and the two overlay affordances hydrate on the client.
+ * Server component. The thumbnail is rendered on the server; only the title
+ * (which doubles as the rename control) and the overlay affordances hydrate.
  */
-export function WorkflowCard({ workflow }: { workflow: Workflow }) {
+export function WorkflowCard({ workflow }: { workflow: WorkflowSummary }) {
+  const href = `/flows/${workflow.id}`
+  // `isSystem` rides along on the list projection, so the card decides its own
+  // affordances instead of every caller threading a flag down.
+  const editable = !workflow.isSystem
+
   return (
     <div className="group/card relative">
-      <WorkflowCardOpenTrigger workflowId={workflow.id} name={workflow.name}>
+      <Link
+        href={href}
+        aria-label={`Open ${workflow.name}`}
+        className="block w-full rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
         <div className="relative aspect-video w-full overflow-hidden rounded-xl border bg-muted">
           {workflow.thumbnailUrl ? (
             // Thumbnails live on an as-yet-undecided asset host, so `next/image`
@@ -33,26 +42,20 @@ export function WorkflowCard({ workflow }: { workflow: Workflow }) {
             </div>
           )}
         </div>
+      </Link>
 
-        <div className="mt-2.5 px-0.5">
-          <p className="truncate text-sm font-semibold">{workflow.name}</p>
-          <time
-            dateTime={workflow.editedAt}
-            className="mt-0.5 block truncate text-xs text-muted-foreground"
-          >
-            {formatEditedAt(workflow.editedAt)}
-          </time>
-        </div>
-      </WorkflowCardOpenTrigger>
+      {/* Outside the link: a text input nested in an anchor would swallow
+            clicks meant for the caret. */}
+      <WorkflowCardName workflow={workflow} />
 
       {/*
-        Siblings of the open trigger rather than children — a button nested in a
-        button is invalid HTML. The strip is `pointer-events-none` so clicks
-        between the two icons fall through to the open trigger underneath.
-      */}
+          Siblings of the link rather than children — a button nested in an
+          anchor is invalid HTML. The strip is `pointer-events-none` so clicks
+          between the two icons fall through to the link underneath.
+        */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-2">
-        <WorkflowThumbnailPicker workflowId={workflow.id} />
-        <WorkflowCardMenu workflowId={workflow.id} />
+        {editable ? <WorkflowThumbnailPicker /> : <span />}
+        <WorkflowCardMenu workflow={workflow} href={href} />
       </div>
     </div>
   )

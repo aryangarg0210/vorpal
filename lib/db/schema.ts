@@ -1,4 +1,4 @@
-import { desc } from "drizzle-orm"
+import { desc, sql } from "drizzle-orm"
 import {
   boolean,
   index,
@@ -31,11 +31,13 @@ export const workflows = pgTable(
       .defaultNow(),
   },
   (table) => [
-    // Covers the org list query, which always orders by edited_at desc.
-    index("workflows_org_id_edited_at_idx").on(
-      table.orgId,
-      desc(table.editedAt)
-    ),
+    // The org list query in full: filter on org_id, exclude templates, order by
+    // (edited_at desc, id desc). `id` is the keyset tiebreaker, and the partial
+    // predicate keeps template rows out of the index entirely so the row-wise
+    // cursor comparison resolves to one range scan.
+    index("workflows_org_id_edited_at_idx")
+      .on(table.orgId, desc(table.editedAt), desc(table.id))
+      .where(sql`${table.isSystem} = false`),
     index("workflows_is_system_edited_at_idx").on(
       table.isSystem,
       desc(table.editedAt)
