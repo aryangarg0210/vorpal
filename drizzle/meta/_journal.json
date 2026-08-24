@@ -8,6 +8,13 @@
       "when": 1787355655675,
       "tag": "0000_chilly_morlun",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1787552556496,
+      "tag": "0001_quiet_wendell_vaughn",
+      "breakpoints": true
     }
   ]
 }

@@ -1,39 +1,61 @@
-import { eq } from "drizzle-orm"
+import { cache } from "react"
+import { auth } from "@clerk/nextjs/server"
 import { unstable_cache } from "next/cache"
 
-import { db } from "@/lib/db"
-import { workflows } from "@/lib/db/schema"
+import * as service from "./service"
+import type { WorkflowListOptions } from "./types"
+import { WORKFLOW_PAGE_SIZE } from "./validation"
 
-import type { Workflow } from "./types"
+/**
+ * Read entrypoints for Server Components.
+ *
+ * Org-scoped reads are memoized per request only (`React.cache`), never in a
+ * cross-request cache: a shared cache keyed on tenant data is one stale entry
+ * away from showing one org another org's workflows. The one shared cache here
+ * is for system templates, which are the same for everybody.
+ */
 
-const getSystemWorkflowsUncached = async (): Promise<Workflow[]> => {
-  const rows = await db.select().from(workflows).where(eq(workflows.isSystem, true))
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    editedAt: row.editedAt.toISOString(),
-    thumbnailUrl: row.thumbnailUrl ?? undefined,
-  }))
+export const SYSTEM_WORKFLOWS_TAG = "flows:system-workflows"
+
+/** Null when the user is signed out or has no active organization. */
+export async function getActiveOrgId(): Promise<string | null> {
+  const { orgId } = await auth()
+  return orgId ?? null
 }
 
-export const getSystemWorkflows = unstable_cache(
-  getSystemWorkflowsUncached,
-  ["system-workflows"],
-  { tags: ["system-workflows"], revalidate: 3600 }
+// `React.cache` keys on argument identity, so an options object would defeat
+// the memo on every call. The cached function takes primitives only.
+const listWorkflows = cache(
+  async (
+    orgId: string,
+    search: string | null,
+    cursor: string | null,
+    limit: number
+  ) => service.getAllWorkflows(orgId, { search, cursor, limit })
 )
 
-const getYourWorkflowsUncached = async (userId: string): Promise<Workflow[]> => {
-  const rows = await db.select().from(workflows).where(eq(workflows.userId, userId))
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    editedAt: row.editedAt.toISOString(),
-    thumbnailUrl: row.thumbnailUrl ?? undefined,
-  }))
+export function getAllWorkflows(
+  orgId: string,
+  options: WorkflowListOptions = {}
+) {
+  return listWorkflows(
+    orgId,
+    options.search ?? null,
+    options.cursor ?? null,
+    options.limit ?? WORKFLOW_PAGE_SIZE
+  )
 }
 
-export const getYourWorkflows = unstable_cache(
-  getYourWorkflowsUncached,
-  ["your-workflows"],
-  { tags: ["your-workflows"], revalidate: 60 }
+export const getWorkflowById = cache(service.getWorkflowById)
+
+/**
+ * System templates change only when we seed them, so they are worth a shared
+ * cache. `unstable_cache` is the only cross-request cache available without
+ * enabling `cacheComponents` app-wide; migrate to `use cache` + `cacheTag`
+ * when that flag is turned on.
+ */
+export const getSystemWorkflows = unstable_cache(
+  () => service.getSystemWorkflows(),
+  ["flows:system-workflows"],
+  { tags: [SYSTEM_WORKFLOWS_TAG], revalidate: 3600 }
 )

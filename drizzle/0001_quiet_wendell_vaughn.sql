@@ -1,0 +1,1 @@
+ALTER TABLE "workflows" ADD COLUMN "graph" jsonb DEFAULT '{"nodes":[],"edges":[]}'::jsonb NOT NULL;
