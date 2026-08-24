@@ -4,6 +4,7 @@ import type { Metadata } from "next"
 
 import { WorkflowError } from "@/features/flows/lib/errors"
 import { getActiveOrgId, getWorkflowById } from "@/features/flows/lib/queries"
+import { WorkflowCanvas } from "@/features/flows/ui/canvas/workflow-canvas"
 
 type WorkflowPageProps = {
   params: Promise<{ id: string }>
@@ -50,8 +51,8 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
 
   if (!workflow) notFound()
 
-  // Intentionally blank: the editor canvas mounts here once it exists. The
-  // workflow (including its graph) is already loaded and tenancy is enforced,
-  // so building on top of this is a rendering change, not a data change.
-  return <div className="flex-1" />
+  // The canvas is a client component; the graph is handed to it as the initial
+  // value only. Persisting edits back is a later change — this route still owns
+  // loading and tenancy, and nothing below it talks to the database.
+  return <WorkflowCanvas graph={workflow.graph} />
 }
