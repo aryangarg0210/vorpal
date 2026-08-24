@@ -84,6 +84,12 @@
       "sourceType": "github",
       "skillPath": "trigger-tasks/SKILL.md",
       "computedHash": "fc5371f0356358a13a07b8d5f72f7e537002d4b0c50f3d2dacd57d10a2163cfa"
+    },
+    "zustand-patterns": {
+      "source": "yonatangross/orchestkit",
+      "sourceType": "github",
+      "skillPath": "plugins/ork/skills/zustand-patterns/SKILL.md",
+      "computedHash": "255d684aeb3a7902c6702b00b25b6c0929a6f9b1feeb773f2522bd443b2f4b7a"
     }
   }
 }
