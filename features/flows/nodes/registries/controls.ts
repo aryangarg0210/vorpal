@@ -82,6 +82,18 @@ export type SwitchControl = ControlBase & {
   labels?: [string, string]
 }
 
+/**
+ * A box you tick, with the state spelled out beside it. Distinct from `switch`
+ * on purpose: a switch reads as "turn this feature on", a checkbox as "this
+ * value is true", and a Request field declaring a boolean parameter means the
+ * latter.
+ */
+export type CheckboxControl = ControlBase & {
+  kind: "checkbox"
+  /** Label beside the box, picked by the current state. */
+  labels?: [string, string]
+}
+
 export type SelectControl = ControlBase & {
   kind: "select"
   options: readonly ControlOption[]
@@ -149,6 +161,7 @@ export type ControlDescriptor =
   | NumberControl
   | SliderControl
   | SwitchControl
+  | CheckboxControl
   | SelectControl
   | RemoteSelectControl
   | UploadControl
@@ -165,7 +178,7 @@ export type ControlDescriptor =
 const DEFAULT_CONTROLS: Record<PortTypeId, ControlDescriptor> = {
   text: { kind: "textarea", rows: 3, expandable: true },
   number: { kind: "number" },
-  boolean: { kind: "switch", labels: ["False", "True"] },
+  boolean: { kind: "checkbox", labels: ["False", "True"] },
   json: { kind: "code", language: "json", rows: 4 },
   image: { kind: "upload", preview: true, placeholder: "Upload Image" },
   video: { kind: "upload", preview: true, placeholder: "Upload Video" },

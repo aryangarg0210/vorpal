@@ -11,9 +11,9 @@
  * line in whatever barrel imports the folder.
  */
 
-import { defineNode } from "./definition"
-import { input, output } from "./ports"
-import { nodeRegistry } from "./registry"
+import { defineNode } from "../registries/definition"
+import { input, output } from "../registries/ports"
+import { nodeRegistry } from "../registries/registry"
 
 export const exampleLlmChatNode = defineNode({
   type: "example.llm-chat",

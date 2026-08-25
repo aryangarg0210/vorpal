@@ -22,9 +22,10 @@ import { useTheme } from "next-themes"
 import "@xyflow/react/dist/style.css"
 
 import { Spinner } from "@/components/ui/spinner"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import type { WorkflowGraph } from "@/features/flows/lib/types"
 import { edgeTypes, nodeTypes } from "./node-types"
-import { exampleEdges, exampleNodes } from "./example-graph"
+import { createSeedGraph } from "./example-graph"
 
 type WorkflowCanvasProps = {
   graph: WorkflowGraph
@@ -33,14 +34,14 @@ type WorkflowCanvasProps = {
 /**
  * `graph` is an unvalidated jsonb blob, so it is typed as `unknown[]` upstream.
  * Until the graph gets a schema, treat a non-empty stored graph as nodes and
- * edges and fall back to the quickstart example when it is empty.
+ * edges and fall back to a fresh Request node when it is empty.
  */
 function readGraph(graph: WorkflowGraph) {
   const hasContent = graph.nodes.length > 0 || graph.edges.length > 0
 
   return hasContent
     ? { nodes: graph.nodes as Node[], edges: graph.edges as Edge[] }
-    : { nodes: exampleNodes, edges: exampleEdges }
+    : createSeedGraph()
 }
 
 function Canvas({ graph }: WorkflowCanvasProps) {
@@ -71,7 +72,16 @@ function Canvas({ graph }: WorkflowCanvasProps) {
       // Paired with the `ClientSideSuspense` in `WorkflowRoom`, so `nodes` and
       // `edges` are arrays here rather than null-while-loading.
       suspense: true,
-      nodes: { initial: initial.nodes },
+      nodes: {
+        initial: initial.nodes,
+        // Run state is written only by the executor and read by everyone, so
+        // it has no edit to reconcile — putting it in Storage would pay CRDT
+        // cost and persist churn for it. Marking it local-only keeps a hundred
+        // nodes transitioning through a run from becoming hundreds of document
+        // mutations; the shared view of a run arrives over Trigger.dev realtime
+        // instead, once there is something to run.
+        sync: { "*": { run: false } },
+      },
       edges: { initial: initial.edges },
     })
 
@@ -106,25 +116,30 @@ export function WorkflowCanvas({ graph }: WorkflowCanvasProps) {
     // height. `min-h-0` stops this flex child from being sized by its content
     // and overflowing the sidebar inset instead of filling it.
     <div className="min-h-0 flex-1">
-      {/* Provider is hoisted above the canvas so toolbars and panels rendered
-          as siblings can reach the same store through `useReactFlow`. */}
-      <ReactFlowProvider>
-        {/* Storage has to load before the canvas can render a single node, so
+      {/* Nodes render tooltips on their field labels and header info icons, and
+          those need a provider above them. It sits outside `ReactFlowProvider`
+          so a toolbar rendered beside the canvas shares the same delay group. */}
+      <TooltipProvider delay={300}>
+        {/* Provider is hoisted above the canvas so toolbars and panels rendered
+            as siblings can reach the same store through `useReactFlow`. */}
+        <ReactFlowProvider>
+          {/* Storage has to load before the canvas can render a single node, so
             it waits here rather than in `WorkflowRoom` — that keeps the wait
             local to the canvas and lets the toolbar paint immediately.
             `ClientSideSuspense` rather than React's own: the suspense hooks
             below throw when run on the server, and this always renders the
             fallback there. */}
-        <ClientSideSuspense
-          fallback={
-            <div className="grid size-full place-items-center">
-              <Spinner className="size-5 text-muted-foreground" />
-            </div>
-          }
-        >
-          <Canvas graph={graph} />
-        </ClientSideSuspense>
-      </ReactFlowProvider>
+          <ClientSideSuspense
+            fallback={
+              <div className="grid size-full place-items-center">
+                <Spinner className="size-5 text-muted-foreground" />
+              </div>
+            }
+          >
+            <Canvas graph={graph} />
+          </ClientSideSuspense>
+        </ReactFlowProvider>
+      </TooltipProvider>
     </div>
   )
 }
