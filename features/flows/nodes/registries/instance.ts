@@ -23,6 +23,7 @@ import {
   type NodeVariant,
 } from "./definition"
 import {
+  createDynamicPort,
   materializeDynamicPorts,
   type DynamicPortInstance,
 } from "./dynamic-ports"
@@ -126,7 +127,7 @@ export function createNodeInstance(
   options: { variantId?: string } = {}
 ): NodeInstanceData {
   const variant = findVariant(definition, options.variantId)
-  const { inputs } = portsForVariant(definition, variant)
+  const { inputs, outputs } = portsForVariant(definition, variant)
 
   const values: Record<PortId, PortValue> = {}
   for (const port of inputs) {
@@ -144,9 +145,44 @@ export function createNodeInstance(
     schemaVersion: definition.schemaVersion,
     variantId: variant?.id,
     values,
-    dynamicPorts: [],
+    dynamicPorts: seedDynamicPorts(definition, [...inputs, ...outputs]),
     run: { ...IDLE_RUN_STATUS },
   }
+}
+
+/**
+ * Creates the ports a policy requires up front.
+ *
+ * A Request node declares `min: 1` because a flow with no inputs is not a
+ * thing anyone means to build, and because its delete affordance disappears at
+ * one field — so the node has to arrive holding that first field rather than
+ * arriving empty and immediately violating its own policy.
+ *
+ * `auto-grow` policies are skipped: their open slot already gives the user
+ * somewhere to connect, and seeding one would leave a named, empty port beside
+ * it that nothing put there.
+ */
+function seedDynamicPorts(
+  definition: NodeDefinition,
+  declaredPorts: readonly { id: PortId }[]
+): DynamicPortInstance[] {
+  const seeded: DynamicPortInstance[] = []
+  // Generated ids share the node's handle namespace with the declared ports,
+  // so the declared ones are reserved before the first id is allocated.
+  const taken = new Set<PortId>(declaredPorts.map((port) => port.id))
+
+  for (const policy of definition.dynamicPorts) {
+    if (policy.mode === "auto-grow") continue
+
+    const min = policy.min ?? 0
+    for (let index = 0; index < min; index += 1) {
+      const port = createDynamicPort(policy, { taken }, seeded)
+      seeded.push(port)
+      taken.add(port.id)
+    }
+  }
+
+  return seeded
 }
 
 /**

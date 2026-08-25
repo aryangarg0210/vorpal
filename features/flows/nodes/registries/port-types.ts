@@ -97,8 +97,8 @@ const SPECS = {
   boolean: {
     id: "boolean",
     label: "Boolean",
-    icon: "toggle-left",
-    color: "#eab308",
+    icon: "check",
+    color: "#6366f1",
     valueShape: "scalar",
     supertypes: [],
     userAuthorable: true,
@@ -137,7 +137,7 @@ const SPECS = {
   audio: {
     id: "audio",
     label: "Audio",
-    icon: "audio-lines",
+    icon: "music",
     color: "#06b6d4",
     valueShape: "binary",
     supertypes: ["media"],
@@ -158,8 +158,8 @@ const SPECS = {
   media: {
     id: "media",
     label: "Media",
-    icon: "clapperboard",
-    color: "#6366f1",
+    icon: "film",
+    color: "#15803d",
     valueShape: "binary",
     supertypes: ["file"],
     userAuthorable: true,
