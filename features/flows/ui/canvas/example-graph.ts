@@ -1,6 +1,10 @@
 import type { Edge, Node } from "@xyflow/react"
 
-import { requestNode } from "@/features/flows/nodes/definitions"
+import {
+  llmChatNode,
+  requestNode,
+  responseNode,
+} from "@/features/flows/nodes/definitions"
 import { createNodeInstance } from "@/features/flows/nodes/registries"
 
 /**
@@ -23,6 +27,21 @@ export function createSeedGraph(): { nodes: Node[]; edges: Edge[] } {
         type: requestNode.type,
         position: { x: 0, y: 0 },
         data: createNodeInstance(requestNode),
+      },
+      // Seeded beside the Request node only because there is no add-node
+      // palette yet, and a node nobody can place is a node nobody can review.
+      // Drop this entry the moment the palette lands.
+      {
+        id: "llm",
+        type: llmChatNode.type,
+        position: { x: 420, y: 0 },
+        data: createNodeInstance(llmChatNode),
+      },
+      {
+        id: "response",
+        type: responseNode.type,
+        position: { x: 840, y: 0 },
+        data: createNodeInstance(responseNode),
       },
     ],
     edges: [],

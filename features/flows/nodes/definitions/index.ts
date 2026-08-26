@@ -12,10 +12,19 @@
  */
 
 import "./request"
-import "./example-node"
+import "./llm-chat"
+import "./response"
 
 export {
   requestNode,
   REQUEST_NODE_TYPE,
   REQUEST_FIELD_POLICY_ID,
 } from "./request"
+
+export { llmChatNode, LLM_CHAT_NODE_TYPE } from "./llm-chat"
+
+export {
+  responseNode,
+  RESPONSE_NODE_TYPE,
+  RESPONSE_FIELD_POLICY_ID,
+} from "./response"

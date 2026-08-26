@@ -8,6 +8,9 @@ import type { ControlKind } from "../../registries"
 import { CheckboxControl } from "./checkbox-control"
 import { InertControl } from "./inert-control"
 import { NumberControl } from "./number-control"
+import { SelectControl } from "./select-control"
+import { SliderControl } from "./slider-control"
+import { TagsControl } from "./tags-control"
 import { TextAreaControl } from "./textarea-control"
 import { TextControl } from "./text-control"
 import { UploadControl } from "./upload-control"
@@ -85,11 +88,11 @@ const CONTROL_RENDERERS: Record<ControlKind, ComponentType<ControlProps>> = {
   checkbox: CheckboxControl,
   switch: SwitchControl,
   upload: UploadControl,
+  slider: SliderControl,
+  select: SelectControl,
+  tags: TagsControl,
   // Not yet built — they arrive with the nodes that need them.
-  slider: InertControl,
-  select: InertControl,
   "remote-select": InertControl,
-  tags: InertControl,
   code: InertControl,
   color: InertControl,
   custom: InertControl,
