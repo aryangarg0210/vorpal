@@ -1,7 +1,11 @@
 import type { NodeTypes } from "@xyflow/react"
 
+import { LLM_CHAT_NODE_TYPE } from "../definitions/llm-chat"
 import { REQUEST_NODE_TYPE } from "../definitions/request"
+import { RESPONSE_NODE_TYPE } from "../definitions/response"
+import { LlmNode } from "./llm/llm-node"
 import { RequestNode } from "./request/request-node"
+import { ResponseNode } from "./response/response-node"
 
 /**
  * Node type → React component.
@@ -17,4 +21,6 @@ import { RequestNode } from "./request/request-node"
  */
 export const nodeRenderers: NodeTypes = {
   [REQUEST_NODE_TYPE]: RequestNode,
+  [LLM_CHAT_NODE_TYPE]: LlmNode,
+  [RESPONSE_NODE_TYPE]: ResponseNode,
 }

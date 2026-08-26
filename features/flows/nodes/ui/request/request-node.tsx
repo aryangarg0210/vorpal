@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useCallback, useMemo, useState } from "react"
+import { memo, useCallback, useMemo } from "react"
 import type { Node, NodeProps } from "@xyflow/react"
 import {
   DndContext,
@@ -101,8 +101,6 @@ function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
 
   const policy = definition?.dynamicPorts[0] as UserTypedPolicy | undefined
 
-  const [justAddedId, setJustAddedId] = useState<PortId | null>(null)
-
   const actions = useRequestFields(
     id,
     // Safe: the hook is only reachable once `definition` and `policy` are
@@ -130,10 +128,7 @@ function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
 
   const handleAdd = useCallback(
     (type: PortTypeId) => {
-      const portId = actions.addField(type)
-      // Opens the new field's rename editor, so naming it is the next thing
-      // that happens rather than something to remember to go back and do.
-      if (portId) setJustAddedId(portId)
+      actions.addField(type)
     },
     [actions]
   )
@@ -182,7 +177,6 @@ function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
                 label={port.label}
                 types={port.types}
                 value={instance.values[port.id]}
-                autoEdit={port.id === justAddedId}
                 canRemove={actions.canRemove}
                 onRename={actions.renameField}
                 onRemove={actions.removeField}
@@ -201,7 +195,6 @@ type SortableFieldRowProps = {
   label: string
   types: readonly PortTypeId[]
   value: PortValue | undefined
-  autoEdit: boolean
   canRemove: boolean
   onRename: (portId: PortId, label: string) => void
   onRemove: (portId: PortId) => void
@@ -220,7 +213,6 @@ function SortableFieldRowImpl({
   label,
   types,
   value,
-  autoEdit,
   canRemove,
   onRename,
   onRemove,
@@ -272,7 +264,6 @@ function SortableFieldRowImpl({
       onCommit={handleCommit}
       renamable
       onRename={handleRename}
-      autoEdit={autoEdit}
       leading={
         <button
           type="button"

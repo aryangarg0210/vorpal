@@ -60,8 +60,6 @@ type PortRowProps = {
 
   renamable?: boolean
   onRename?: (next: string) => void
-  /** Opens the rename editor on mount, for a field just added. */
-  autoEdit?: boolean
 
   /** False for a port that is configured on the node rather than wired to one. */
   showHandle?: boolean
@@ -85,7 +83,6 @@ function PortRowImpl({
   actions,
   renamable = false,
   onRename,
-  autoEdit = false,
   showHandle = true,
   isDragging = false,
   className,
@@ -142,11 +139,7 @@ function PortRowImpl({
           {leading}
 
           {renamable && onRename ? (
-            <InlineRename
-              value={label}
-              onCommit={onRename}
-              autoEdit={autoEdit}
-            />
+            <InlineRename value={label} onCommit={onRename} />
           ) : (
             <label
               htmlFor={controlId}

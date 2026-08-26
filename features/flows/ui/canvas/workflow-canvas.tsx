@@ -26,6 +26,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import type { WorkflowGraph } from "@/features/flows/lib/types"
 import { edgeTypes, nodeTypes } from "./node-types"
 import { createSeedGraph } from "./example-graph"
+import { useConnectionRules } from "./use-connection-rules"
 
 type WorkflowCanvasProps = {
   graph: WorkflowGraph
@@ -67,23 +68,39 @@ function Canvas({ graph }: WorkflowCanvasProps) {
   // `initial` seeds the room only while its storage is still empty; on every
   // later visit the stored document wins and these values are ignored. That
   // makes the row in Postgres a seed, not a mirror — see the note in the route.
-  const { nodes, edges, onNodesChange, onEdgesChange, onConnect, onDelete } =
-    useLiveblocksFlow<Node, Edge>({
-      // Paired with the `ClientSideSuspense` in `WorkflowRoom`, so `nodes` and
-      // `edges` are arrays here rather than null-while-loading.
-      suspense: true,
-      nodes: {
-        initial: initial.nodes,
-        // Run state is written only by the executor and read by everyone, so
-        // it has no edit to reconcile — putting it in Storage would pay CRDT
-        // cost and persist churn for it. Marking it local-only keeps a hundred
-        // nodes transitioning through a run from becoming hundreds of document
-        // mutations; the shared view of a run arrives over Trigger.dev realtime
-        // instead, once there is something to run.
-        sync: { "*": { run: false } },
-      },
-      edges: { initial: initial.edges },
-    })
+  const {
+    nodes,
+    edges,
+    onNodesChange,
+    onEdgesChange,
+    onConnect: connectInRoom,
+    onDelete: deleteInRoom,
+  } = useLiveblocksFlow<Node, Edge>({
+    // Paired with the `ClientSideSuspense` in `WorkflowRoom`, so `nodes` and
+    // `edges` are arrays here rather than null-while-loading.
+    suspense: true,
+    nodes: {
+      initial: initial.nodes,
+      // Run state is written only by the executor and read by everyone, so
+      // it has no edit to reconcile — putting it in Storage would pay CRDT
+      // cost and persist churn for it. Marking it local-only keeps a hundred
+      // nodes transitioning through a run from becoming hundreds of document
+      // mutations; the shared view of a run arrives over Trigger.dev realtime
+      // instead, once there is something to run.
+      sync: { "*": { run: false } },
+    },
+    edges: { initial: initial.edges },
+  })
+
+  // The registry's connection rule, wrapped around the room's own handlers, so
+  // a typed port cannot be wired to one that does not accept it. Without this
+  // React Flow's default applies and every handle reaches every other. The
+  // delete handler is wrapped too, because a Response field's lifetime is its
+  // wire's — removing the edge has to remove the port it created.
+  const { isValidConnection, onConnect, onDelete } = useConnectionRules({
+    onConnect: connectInRoom,
+    onDelete: deleteInRoom,
+  })
 
   return (
     <ReactFlow
@@ -92,6 +109,7 @@ function Canvas({ graph }: WorkflowCanvasProps) {
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       onConnect={onConnect}
+      isValidConnection={isValidConnection}
       // Without this, deleting a node drops it locally but leaves it in
       // Storage, and it reappears for everyone else.
       onDelete={onDelete}

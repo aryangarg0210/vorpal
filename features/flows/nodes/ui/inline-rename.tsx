@@ -16,8 +16,6 @@ import { cn } from "@/lib/utils"
 type InlineRenameProps = {
   value: string
   onCommit: (next: string) => void
-  /** Enters edit mode on mount. Set for a field the user just added. */
-  autoEdit?: boolean
   disabled?: boolean
   className?: string
 }
@@ -25,11 +23,10 @@ type InlineRenameProps = {
 function InlineRenameImpl({
   value,
   onCommit,
-  autoEdit = false,
   disabled = false,
   className,
 }: InlineRenameProps) {
-  const [editing, setEditing] = useState(autoEdit)
+  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)
   const [seenValue, setSeenValue] = useState(value)
 
@@ -55,6 +52,22 @@ function InlineRenameImpl({
     }
     onCommit(next)
   }, [draft, value, onCommit])
+
+  /**
+   * Stable identity, and that is the whole point.
+   *
+   * React re-attaches a ref whose function identity changed — null, then the
+   * node — so an inline arrow here re-runs on *every* render. That put a
+   * `select()` after each keystroke: type one character, watch the field
+   * reselect itself, and the next character replaced it. Memoised, it runs on
+   * mount and unmount only, which is what "focus the editor when it opens"
+   * actually means.
+   */
+  const focusOnOpen = useCallback((node: HTMLInputElement | null) => {
+    if (!node) return
+    node.focus()
+    node.select()
+  }, [])
 
   const abandon = useCallback(() => {
     abandonedRef.current = true
@@ -91,11 +104,7 @@ function InlineRenameImpl({
       // A callback ref rather than a focus effect: this input only mounts when
       // editing begins, so "on mount" and "on entering edit" are the same
       // moment, and the ref runs before paint instead of after it.
-      ref={(node) => {
-        if (!node) return
-        node.focus()
-        node.select()
-      }}
+      ref={focusOnOpen}
       value={draft}
       className={cn(
         "nodrag w-full min-w-0 rounded-sm border border-input bg-background px-1 py-0 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
