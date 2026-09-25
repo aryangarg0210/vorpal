@@ -212,6 +212,26 @@ export async function countOrgRuns(
   return { live: row?.live ?? 0, lastDay: row?.lastDay ?? 0 }
 }
 
+/** Trigger.dev ids of a workflow's queued or running runs. */
+export async function listLiveTriggerRunIds(
+  orgId: string,
+  workflowId: string
+): Promise<string[]> {
+  // Both columns, in index order, so `workflow_runs_live_idx` serves it.
+  const rows = await db
+    .select({ triggerRunId: workflowRuns.triggerRunId })
+    .from(workflowRuns)
+    .where(
+      and(
+        eq(workflowRuns.orgId, orgId),
+        eq(workflowRuns.workflowId, workflowId),
+        isLive
+      )
+    )
+
+  return rows.flatMap((row) => (row.triggerRunId ? [row.triggerRunId] : []))
+}
+
 export type StaleRun = {
   id: string
   triggerRunId: string | null

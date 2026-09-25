@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, ilike, isNull, lt, or, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import { workflows } from "@/lib/db/schema"
@@ -18,6 +18,10 @@ import type { WorkflowGraph } from "./types"
  *    That halves the round trips and closes the window where a row changes
  *    hands between the check and the write.
  * 2. List queries project explicit columns. `graph` is only ever read by id.
+ *
+ * A deleted workflow keeps its row, with `deleted_at` set, until the purge
+ * schedule removes it. Every tenant-facing query below excludes those rows;
+ * only the purge helpers at the end of the file can see them.
  */
 
 const EMPTY_GRAPH: WorkflowGraph = { nodes: [], edges: [] }
@@ -52,14 +56,18 @@ export type WorkflowSummaryRowWithCursor = WorkflowSummaryRow & {
 
 /** A workflow is visible to an org if the org owns it, or it is a template. */
 const visibleToOrg = (orgId: string) =>
-  or(eq(workflows.orgId, orgId), eq(workflows.isSystem, true))
+  and(
+    isNull(workflows.deletedAt),
+    or(eq(workflows.orgId, orgId), eq(workflows.isSystem, true))
+  )
 
 /** Templates are read-only for tenants; only org-owned rows can be written. */
 const ownedByOrg = (workflowId: string, orgId: string) =>
   and(
     eq(workflows.id, workflowId),
     eq(workflows.orgId, orgId),
-    eq(workflows.isSystem, false)
+    eq(workflows.isSystem, false),
+    isNull(workflows.deletedAt)
   )
 
 export async function findWorkflowById(workflowId: string, orgId: string) {
@@ -107,6 +115,7 @@ export async function listOrgWorkflows(
         and(
           eq(workflows.orgId, orgId),
           eq(workflows.isSystem, false),
+          isNull(workflows.deletedAt),
           params.search
             ? ilike(workflows.name, `%${params.search}%`)
             : undefined,
@@ -130,7 +139,7 @@ export async function listSystemWorkflows(
   return db
     .select(summaryColumns)
     .from(workflows)
-    .where(eq(workflows.isSystem, true))
+    .where(and(eq(workflows.isSystem, true), isNull(workflows.deletedAt)))
     .orderBy(desc(workflows.editedAt), desc(workflows.id))
     .limit(limit)
 }
@@ -196,14 +205,19 @@ export async function updateWorkflowGraph(
   return row ?? null
 }
 
-/** `createdBy`, when given, restricts the delete to that user's workflows. */
+/**
+ * Soft-deletes a workflow; the purge schedule removes it later.
+ *
+ * `createdBy`, when given, restricts the delete to that user's workflows.
+ */
 export async function deleteWorkflowById(
   workflowId: string,
   orgId: string,
   createdBy?: string
 ): Promise<{ id: string } | null> {
   const [row] = await db
-    .delete(workflows)
+    .update(workflows)
+    .set({ deletedAt: new Date() })
     .where(
       and(
         ownedByOrg(workflowId, orgId),
@@ -251,6 +265,7 @@ export async function copyWorkflow(params: {
     from "workflows"
     where "id" = ${params.sourceId}::uuid
       and ("org_id" = ${params.orgId}::text or "is_system" = true)
+      and "deleted_at" is null
     returning "id", "name", "edited_at"::text as "edited_at", "is_system", "thumbnail_url"
   `)
 
@@ -264,4 +279,39 @@ export async function copyWorkflow(params: {
     isSystem: row.is_system,
     thumbnailUrl: row.thumbnail_url,
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Purge — the only queries that see deleted rows                             */
+/* -------------------------------------------------------------------------- */
+
+export type DeletedWorkflowRow = { id: string; orgId: string | null }
+
+/** Soft-deleted before `deletedBefore`, oldest first. */
+export async function listWorkflowsToPurge(
+  deletedBefore: Date,
+  limit: number
+): Promise<DeletedWorkflowRow[]> {
+  return db
+    .select({ id: workflows.id, orgId: workflows.orgId })
+    .from(workflows)
+    .where(lt(workflows.deletedAt, deletedBefore))
+    .orderBy(asc(workflows.deletedAt))
+    .limit(limit)
+}
+
+/**
+ * Removes a soft-deleted workflow for good. Its runs and their node runs go
+ * with it through `on delete cascade`. Guarded on `deleted_at` so a row that
+ * was somehow restored in between is left alone.
+ */
+export async function purgeWorkflow(workflowId: string): Promise<void> {
+  await db
+    .delete(workflows)
+    .where(
+      and(
+        eq(workflows.id, workflowId),
+        sql`${workflows.deletedAt} is not null`
+      )
+    )
 }

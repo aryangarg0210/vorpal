@@ -1,7 +1,10 @@
 import { LiveblocksError } from "@liveblocks/node"
 import { unstable_cache } from "next/cache"
 
+import { workflowRoomId } from "./room-admin"
 import { getLiveblocks, isLiveblocksDevServer } from "./server"
+
+export { orgRoomPattern, workflowRoomId } from "./room-admin"
 
 /**
  * Room identity and permissions for workflow canvases.
@@ -11,20 +14,6 @@ import { getLiveblocks, isLiveblocksDevServer } from "./server"
  * lazily on first open rather than at workflow-create time, which keeps rooms
  * out of the create path and heals workflows that predate Liveblocks.
  */
-
-/**
- * The Clerk org id is baked into the room id even though the room also carries
- * `organizationId`. It makes tenancy readable in the dashboard, and it is what
- * lets the dev server's access tokens grant a whole org with one pattern.
- */
-export function workflowRoomId(workflowId: string, orgId: string): string {
-  return `${orgId}:flow:${workflowId}`
-}
-
-/** Matches every workflow room belonging to one org. Access tokens only. */
-export function orgRoomPattern(orgId: string): string {
-  return `${orgId}:flow:*`
-}
 
 /**
  * Ensures the room for a workflow exists, and returns its id.
