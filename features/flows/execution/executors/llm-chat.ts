@@ -1,0 +1,219 @@
+/**
+ * The `llm.chat` implementation.
+ *
+ * Reads the node's resolved port values and turns them into one `generateText`
+ * call. Everything provider-specific stops here: the definition says the node
+ * takes a prompt and some media and produces text, and this file is the only
+ * place that knows Google is on the other end of it.
+ *
+ * Two things worth knowing about the SDK version pinned in this repo, both of
+ * which differ from older releases:
+ *
+ *   - the system prompt is `instructions`. A `system` role inside `messages` is
+ *     rejected unless `allowSystemInMessages` is set.
+ *   - media is a `file` part with a `mediaType` and `data`. There is no `image`
+ *     part any more.
+ */
+
+import { createGoogle } from "@ai-sdk/google"
+import { generateText, type ModelMessage } from "ai"
+
+import { LLM_CHAT_NODE_TYPE } from "../../nodes/definitions/llm-chat"
+import type { AssetRef, PortValue } from "../../nodes/registries"
+import {
+  PermanentExecutorError,
+  registerExecutor,
+  type NodeExecutor,
+} from "./registry"
+
+/**
+ * Built once per worker process rather than per run. The provider object is a
+ * stateless factory over an API key; rebuilding it on every node run would add
+ * an allocation to the hot path for no behavioural difference.
+ */
+const google = createGoogle({
+  // `GOOGLE_GENERATIVE_AI_API_KEY` is what the provider reads by default;
+  // `GEMINI_API_KEY` is what Google AI Studio hands you and what most people
+  // paste. Accepting both means the key works wherever it was copied from,
+  // rather than failing with an auth error that names neither variable.
+  apiKey:
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY,
+})
+
+/** The variant id is the provider's model id, which is why no mapping exists. */
+const DEFAULT_MODEL = "gemini-3.5-flash"
+
+function asText(value: PortValue | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function asNumber(value: PortValue | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function isAssetRef(value: unknown): value is AssetRef {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as AssetRef).url === "string" &&
+    typeof (value as AssetRef).mimeType === "string"
+  )
+}
+
+/**
+ * Every asset on a port, whether it arrived alone or in a list.
+ *
+ * A `map` fan-out hands a list port a single-element array, so this has to
+ * accept both shapes — the node does not know, and should not know, whether it
+ * is the whole of a run or the third of ten.
+ */
+function assetsOf(value: PortValue | undefined): AssetRef[] {
+  if (isAssetRef(value)) return [value]
+  if (!Array.isArray(value)) return []
+  // Widened to `unknown[]` before filtering: `PortValue` narrows under
+  // `Array.isArray` to a *union* of array types, and `filter`'s narrowing
+  // overload does not apply to one, so the predicate would be ignored.
+  const items: unknown[] = value
+  return items.filter((item): item is AssetRef => isAssetRef(item))
+}
+
+/**
+ * Stop sequences arrive from a `tags` control, which stores a list, but a graph
+ * saved before that control existed may hold a comma-separated string.
+ */
+function stopSequencesOf(value: PortValue | undefined): string[] | undefined {
+  const items: unknown[] = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(",")
+      : []
+
+  const cleaned = items
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean)
+
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+/** A model warning as one readable line, without depending on the union's shape. */
+function describeWarning(warning: unknown): string {
+  if (typeof warning !== "object" || warning === null) return String(warning)
+  const record = warning as Record<string, unknown>
+  const kind = typeof record.type === "string" ? record.type : "warning"
+  const detail =
+    typeof record.message === "string"
+      ? record.message
+      : typeof record.setting === "string"
+        ? record.setting
+        : undefined
+  return detail ? `${kind}: ${detail}` : kind
+}
+
+export const llmChatExecutor: NodeExecutor = {
+  type: LLM_CHAT_NODE_TYPE,
+
+  async execute(input) {
+    const { values } = input
+
+    const prompt = asText(values.prompt)
+    if (!prompt) {
+      // The planner and `resolveInputs` both check this, so reaching it means
+      // something bypassed them. Failing loudly beats sending an empty prompt
+      // to a provider that will happily charge for answering it.
+      throw new Error("The prompt is empty.")
+    }
+
+    // Media from every port that carries it, in the order the node lists them,
+    // so a model that weights position sees a stable ordering across runs.
+    const assets = [
+      ...assetsOf(values.images),
+      ...assetsOf(values.video),
+      ...assetsOf(values.audio),
+      ...assetsOf(values.file),
+    ]
+
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: prompt },
+          // Assets are passed by URL rather than downloaded and inlined: they
+          // are already in object storage behind a signed URL, and pulling a
+          // twenty-megabyte video into this process to base64 it would cost the
+          // run its memory ceiling for nothing.
+          ...assets.map((asset) => ({
+            type: "file" as const,
+            mediaType: asset.mimeType,
+            data: asset.url,
+          })),
+        ],
+      },
+    ]
+
+    const jsonMode = values.json_mode === true
+
+    const result = await generateText({
+      model: google(input.variantId ?? DEFAULT_MODEL),
+      messages,
+      instructions: asText(values.system_prompt),
+      temperature: asNumber(values.temperature),
+      topP: asNumber(values.top_p),
+      topK: asNumber(values.top_k),
+      maxOutputTokens: asNumber(values.max_tokens),
+      stopSequences: stopSequencesOf(values.stop_sequences),
+      ...(jsonMode
+        ? {
+            providerOptions: {
+              google: { responseMimeType: "application/json" },
+            },
+          }
+        : {}),
+      // The task owns retrying, and it can see the whole node — attempt number,
+      // trace row, run state. A second retry loop inside the SDK would burn the
+      // task's budget invisibly and report one attempt where several happened.
+      maxRetries: 0,
+    })
+
+    // An empty completion is a failure, not an answer.
+    //
+    // Gemini 3.x reasons before it replies, and reasoning tokens are billed
+    // against `maxOutputTokens` — so a cap that is merely *small* produces
+    // `finishReason: "length"` with zero text tokens and a perfectly
+    // well-formed empty string. Returning that as a success is the worst
+    // available outcome: the node goes green, the empty value flows downstream
+    // as if it were the model's answer, and the run reports success with a
+    // blank response nobody can trace back to a token cap.
+    if (result.text.length === 0) {
+      const reasoningTokens = result.usage.outputTokenDetails?.reasoningTokens
+      if (result.finishReason === "length") {
+        throw new PermanentExecutorError(
+          LLM_CHAT_NODE_TYPE,
+          `The model hit its token limit before producing an answer` +
+            (reasoningTokens
+              ? ` (${reasoningTokens} tokens went to reasoning).`
+              : ".") +
+            ` Raise Max Tokens on this node.`
+        )
+      }
+      throw new PermanentExecutorError(
+        LLM_CHAT_NODE_TYPE,
+        `The model returned nothing (${result.finishReason}). This usually means the prompt was refused.`
+      )
+    }
+
+    return {
+      outputs: { response: result.text },
+      logs: [
+        `${result.usage.inputTokens ?? 0} in / ${result.usage.outputTokens ?? 0} out`,
+        // Rendered structurally rather than by matching on the warning union.
+        // These are one informational line in a run drawer, and the union gains
+        // members between SDK releases — a switch here would be a compile error
+        // on every upgrade in exchange for nothing a reader would notice.
+        ...(result.warnings ?? []).map(describeWarning),
+      ],
+    }
+  },
+}
+
+registerExecutor(llmChatExecutor)
