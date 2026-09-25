@@ -20,13 +20,16 @@ import { auth, tasks } from "@trigger.dev/sdk"
 // executor and every provider SDK into the Next.js server bundle.
 import type { workflowRunTask } from "@/trigger/workflow-run"
 
+import { WorkflowError } from "../lib/errors"
 import type { PortValue } from "../nodes/registries"
+import { MAX_DAILY_RUNS_PER_ORG, MAX_LIVE_RUNS_PER_ORG } from "./limits"
 import { planExecution, type PlanIssue } from "./plan"
 import { snapshotGraph } from "./snapshot"
 import { workflowRunTags, workflowSubscriptionTag } from "./tags"
 import {
   attachTriggerRun,
   createRun,
+  countOrgRuns,
   ensureGraphSnapshot,
   finishRun,
 } from "./trace-repository"
@@ -74,6 +77,8 @@ export async function startWorkflowRun(
     // ids, so the canvas can mark the offending nodes rather than just toasting.
     return { ok: false, issues: plan.issues }
   }
+
+  await assertOrgQuota(orgId)
 
   const snapshot = snapshotGraph(input.graph)
   await ensureGraphSnapshot(snapshot.hash, snapshot.graph)
@@ -125,6 +130,29 @@ export async function startWorkflowRun(
     runId,
     triggerRunId: handle.id,
     publicAccessToken: await createRunsToken(workflowId),
+  }
+}
+
+/**
+ * Refuses a run the org has no room for.
+ *
+ * A soft limit: two presses racing past the count can both start, which costs
+ * one run over the ceiling rather than the lock that would prevent it.
+ */
+async function assertOrgQuota(orgId: string): Promise<void> {
+  const { live, lastDay } = await countOrgRuns(orgId)
+
+  if (live >= MAX_LIVE_RUNS_PER_ORG) {
+    throw new WorkflowError(
+      "rate_limited",
+      `Your organization already has ${live} runs in progress. Wait for one to finish and try again.`
+    )
+  }
+  if (lastDay >= MAX_DAILY_RUNS_PER_ORG) {
+    throw new WorkflowError(
+      "rate_limited",
+      `Your organization has reached its limit of ${MAX_DAILY_RUNS_PER_ORG} runs a day.`
+    )
   }
 }
 

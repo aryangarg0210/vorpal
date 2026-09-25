@@ -16,7 +16,14 @@
  * level's outcome anyway, so twenty nodes cost one statement instead of twenty.
  */
 
-import { batch, logger, metadata, task } from "@trigger.dev/sdk"
+import {
+  batch,
+  BatchTriggerError,
+  logger,
+  metadata,
+  task,
+  wait,
+} from "@trigger.dev/sdk"
 
 import {
   planExecution,
@@ -521,7 +528,9 @@ async function runLevel(
     const chunk = batchItems.slice(offset, offset + MAX_BATCH_ITEMS)
     const chunkDispatches = dispatches.slice(offset, offset + MAX_BATCH_ITEMS)
 
-    const { runs } = await batch.triggerAndWait<typeof llmGeminiChatTask>(chunk)
+    const { runs } = await withBatchBackoff(() =>
+      batch.triggerAndWait<typeof llmGeminiChatTask>(chunk)
+    )
 
     runs.forEach((run, index) => {
       const dispatch = chunkDispatches[index]
@@ -626,6 +635,38 @@ async function runLevel(
   }
 
   return { ok: true }
+}
+
+/** Attempts at a batch the platform refused for rate limiting. */
+const MAX_BATCH_RATE_LIMIT_RETRIES = 5
+
+/**
+ * Sends a batch, waiting out the environment's batch rate limit.
+ *
+ * The free plan refills 100 runs every ten seconds, shared by every
+ * orchestrator in the environment, so a burst of wide levels can be refused.
+ * Only a refusal in the `create` phase is retried: the batch never existed, so
+ * sending it again cannot start anything twice. The wait is a checkpointed
+ * `wait.for` — at least ten seconds, well past the five below which a wait is
+ * not checkpointed — so the orchestrator holds no concurrency slot meanwhile.
+ */
+async function withBatchBackoff<T>(send: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await send()
+    } catch (error) {
+      const retryable =
+        error instanceof BatchTriggerError &&
+        error.isRateLimited &&
+        error.phase === "create" &&
+        attempt < MAX_BATCH_RATE_LIMIT_RETRIES
+      if (!retryable) throw error
+
+      const seconds = Math.max(10, Math.ceil((error.retryAfterMs ?? 0) / 1000))
+      logger.warn("Batch rate limited, waiting", { attempt, seconds })
+      await wait.for({ seconds })
+    }
+  }
 }
 
 /* -------------------------------------------------------------------------- */
