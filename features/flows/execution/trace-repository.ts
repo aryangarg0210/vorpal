@@ -14,7 +14,7 @@
  * atomically, which is what these call sites actually need.
  */
 
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm"
+import { and, eq, gte, inArray, lt, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import {
@@ -239,9 +239,14 @@ export type StaleRun = {
 }
 
 /**
- * Runs still marked live that were created before `createdBefore`, oldest
- * first. Served by the partial `workflow_runs_live_idx`, which holds only live
- * rows, so the cost tracks the handful in flight rather than the table.
+ * A random sample of runs still marked live that were created before
+ * `createdBefore`. Served by the partial `workflow_runs_live_idx`, which holds
+ * only live rows, so the cost tracks the handful in flight rather than the
+ * table.
+ *
+ * Random rather than oldest-first: the sweep skips rows whose run is genuinely
+ * still going, and with a fixed order enough long runs at the head would hide
+ * every dead row behind them forever.
  */
 export async function listStaleRuns(
   createdBefore: Date,
@@ -255,7 +260,7 @@ export async function listStaleRuns(
     })
     .from(workflowRuns)
     .where(and(isLive, lt(workflowRuns.createdAt, createdBefore)))
-    .orderBy(asc(workflowRuns.createdAt))
+    .orderBy(sql`random()`)
     .limit(limit)
 }
 

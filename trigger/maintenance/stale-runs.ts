@@ -49,7 +49,9 @@ export const staleRunsTask = schedules.task({
         error = "The run could not be started. Please try again."
       } else {
         const run = await runs.retrieve(row.triggerRunId)
-        if (!run.isCompleted) continue
+        // `isCompleted` covers success and every failure status but not
+        // CANCELED, which has its own flag — both mean the run has ended.
+        if (!run.isCompleted && !run.isCancelled) continue
 
         // A run that succeeded writes its own row before returning, so a
         // success here means that write was lost — still not a usable result.
