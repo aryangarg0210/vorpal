@@ -23,10 +23,10 @@ import { WORKFLOW_PAGE_SIZE } from "./validation"
  * does not appear in any signature a client can call.
  */
 
-type Actor = { orgId: string; userId: string }
+type Actor = { orgId: string; userId: string; isAdmin: boolean }
 
 async function requireActor(): Promise<Actor> {
-  const { userId, orgId } = await auth()
+  const { userId, orgId, orgRole } = await auth()
 
   if (!userId) {
     throw new WorkflowError("unauthenticated", "Sign in to continue.")
@@ -40,7 +40,9 @@ async function requireActor(): Promise<Actor> {
     )
   }
 
-  return { orgId, userId }
+  // Clerk's built-in roles, which every plan includes. Custom roles and
+  // permissions are a paid feature, so authorization stays on these two.
+  return { orgId, userId, isAdmin: orgRole === "org:admin" }
 }
 
 function failure(error: unknown): ActionResult<never> {
@@ -101,8 +103,11 @@ export async function deleteWorkflowAction(
   workflowId: string
 ): Promise<ActionResult<{ id: string }>> {
   try {
-    const { orgId } = await requireActor()
-    const deleted = await service.deleteWorkflow(workflowId, orgId)
+    const { orgId, userId, isAdmin } = await requireActor()
+    const deleted = await service.deleteWorkflow(workflowId, orgId, {
+      userId,
+      isAdmin,
+    })
 
     refresh()
     return { ok: true, data: deleted }
