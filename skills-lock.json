@@ -11,19 +11,19 @@
       "source": "clerk/skills",
       "sourceType": "github",
       "skillPath": "skills/core/clerk/SKILL.md",
-      "computedHash": "dcf5e2a542e4ba1b22908f6968dfa31275149471f02956aff4485cc2d49c1fc0"
+      "computedHash": "5e8e1e9944563cb98b468af435f3a3efacf4469a9e02f9768f8112b152df05b7"
     },
     "clerk-cli": {
       "source": "clerk/skills",
       "sourceType": "github",
       "skillPath": "skills/core/clerk-cli/SKILL.md",
-      "computedHash": "27fbc1f56446ef72c3a9f8e579706a3f202193c454737718762a3a4959175ab6"
+      "computedHash": "5a29712cce41e427fce609e0717a7d1868baf276014711f58a3f8e0fddde9006"
     },
     "clerk-custom-ui": {
       "source": "clerk/skills",
       "sourceType": "github",
       "skillPath": "skills/core/clerk-custom-ui/SKILL.md",
-      "computedHash": "740425d06e9acba4444df49c51fc0dd39125ae520450a080e743dcdaf35254cc"
+      "computedHash": "a18ba3e8bbbbefeb72614e375dc14698f3a1b0e7c1e864c86e2b08c9de3db6c2"
     },
     "clerk-nextjs-patterns": {
       "source": "clerk/skills",
@@ -35,7 +35,7 @@
       "source": "clerk/skills",
       "sourceType": "github",
       "skillPath": "skills/core/clerk-setup/SKILL.md",
-      "computedHash": "a9ece76543aa70afac58668ff05b31f06ab3854d088a47fc6e539061f632c8cf"
+      "computedHash": "34178ca6598dbb794a127990cb16eb60f37f290822893951e50759d15f38c5e1"
     },
     "dagre-react-flow": {
       "source": "existential-birds/beagle",
