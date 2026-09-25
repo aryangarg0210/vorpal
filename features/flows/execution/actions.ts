@@ -6,7 +6,6 @@ import { WorkflowError } from "../lib/errors"
 import { assertWorkflowOwned } from "../lib/service"
 import type { ActionResult } from "../lib/types"
 import type { PortValue } from "../nodes/registries"
-import { planExecution, type PlanIssue } from "./plan"
 import {
   createRunsToken,
   startWorkflowRun,
@@ -19,8 +18,13 @@ import {
  * Same rule as the CRUD actions: a Server Action is reachable by direct POST,
  * so the tenant comes from the session and is never an argument. The graph *is*
  * an argument — it has to be, the live one lives in Liveblocks rather than in
- * Postgres — which is exactly why `planExecution` runs over it here and again
- * inside the task.
+ * Postgres — which is exactly why `planExecution` runs over it in the run
+ * service and again inside the task.
+ *
+ * There is deliberately no "validate" action. The planner is pure — no
+ * database, no network, no secrets — so the canvas imports `planExecution`
+ * and runs it in the browser as the graph changes. A server round trip per
+ * edit would add latency and function invocations to learn nothing new.
  *
  * `workflowId` is an argument too, so both actions that act on a workflow check
  * the session's org owns it before planning, charging or minting a token.
@@ -76,26 +80,6 @@ export async function runWorkflowAction(args: {
     // thrown Server Action reaches the client as an opaque digest carrying none
     // of it.
     return { ok: true, data: result }
-  } catch (error) {
-    return failure(error)
-  }
-}
-
-/**
- * Whether the graph as it stands could run, without starting anything.
- *
- * Backs the Run button's disabled state and the problem list beside it. Cheap
- * enough to call on a debounce as the canvas changes — it is the same pure
- * planner, with no database or network in it.
- */
-export async function validateWorkflowAction(graph: {
-  nodes: unknown[]
-  edges: unknown[]
-}): Promise<ActionResult<{ runnable: boolean; issues: PlanIssue[] }>> {
-  try {
-    await requireActor()
-    const plan = planExecution(graph)
-    return { ok: true, data: { runnable: plan.runnable, issues: plan.issues } }
   } catch (error) {
     return failure(error)
   }
