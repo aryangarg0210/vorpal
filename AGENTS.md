@@ -9,6 +9,7 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 - Schema lives in `lib/db/schema.ts`; the query client is `lib/db/index.ts` (`db`, using the `neon-http` driver against pooled `DATABASE_URL`).
 - Never edit the database schema by hand. Change `lib/db/schema.ts`, then run `pnpm db:generate` to create a migration and `pnpm db:migrate` to apply it.
+- Never use `drizzle-kit push` (there is deliberately no `db:push` script). Push bypasses migration history and drifts the database away from `drizzle/`: it cannot express hand-edited SQL such as the partitioned `workflow_node_runs` or the pg_partman setup, and a branch built with it fails its next `db:migrate`. Commit every generated migration in the same PR as the schema change. For DDL drizzle cannot generate, use `pnpm drizzle-kit generate --custom --name=<name>`.
 - `drizzle.config.ts` runs migrations against `DATABASE_URL_UNPOOLED` (direct connection) — required for Neon; migrations over the pooled connection can fail.
 - The Neon workspace is linked via `.neon` (gitignored). Use `neon checkout <branch>` to switch/create branches, which also pulls that branch's env into `.env.local`.
 - Local dev is pinned to the `dev-drizzle-setup` branch, not `production`.
