@@ -14,7 +14,7 @@
  * atomically, which is what these call sites actually need.
  */
 
-import { eq, inArray, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import {
@@ -143,11 +143,18 @@ export async function attachTriggerRun(
     .where(eq(workflowRuns.id, runId))
 }
 
+/**
+ * Statuses a run can still leave. Every lifecycle write is guarded by one of
+ * these, so the orchestrator, its `onFailure` hook and the stale-run sweep can
+ * race without a late writer overwriting an outcome another already recorded.
+ */
+const isLive = sql`${workflowRuns.status} in ('queued', 'running')`
+
 export async function markRunStarted(runId: string): Promise<void> {
   await db
     .update(workflowRuns)
     .set({ status: "running", startedAt: new Date() })
-    .where(eq(workflowRuns.id, runId))
+    .where(and(eq(workflowRuns.id, runId), eq(workflowRuns.status, "queued")))
 }
 
 export async function finishRun(input: {
@@ -175,7 +182,34 @@ export async function finishRun(input: {
       // integer sum rather than the `numeric` arithmetic it used to be.
       costUsdMicros: sql`(select sum(${workflowNodeRuns.costUsdMicros}) from ${workflowNodeRuns} where ${workflowNodeRuns.runId} = ${input.runId})`,
     })
-    .where(eq(workflowRuns.id, input.runId))
+    .where(and(eq(workflowRuns.id, input.runId), isLive))
+}
+
+export type StaleRun = {
+  id: string
+  triggerRunId: string | null
+  createdAt: Date
+}
+
+/**
+ * Runs still marked live that were created before `createdBefore`, oldest
+ * first. Served by the partial `workflow_runs_live_idx`, which holds only live
+ * rows, so the cost tracks the handful in flight rather than the table.
+ */
+export async function listStaleRuns(
+  createdBefore: Date,
+  limit: number
+): Promise<StaleRun[]> {
+  return db
+    .select({
+      id: workflowRuns.id,
+      triggerRunId: workflowRuns.triggerRunId,
+      createdAt: workflowRuns.createdAt,
+    })
+    .from(workflowRuns)
+    .where(and(isLive, lt(workflowRuns.createdAt, createdBefore)))
+    .orderBy(asc(workflowRuns.createdAt))
+    .limit(limit)
 }
 
 /* -------------------------------------------------------------------------- */

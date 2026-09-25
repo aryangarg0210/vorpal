@@ -98,6 +98,20 @@ export const workflowRunTask = task({
   // already succeeded — paying for the whole graph again to recover one node.
   retry: { maxAttempts: 1 },
 
+  // Closes the row for failures the run body never saw — a throw before its
+  // try block, or `maxDuration`. It does not fire for crashes, system failures
+  // or cancellations; `maintenance.stale-runs` reconciles those. Both writes
+  // are guarded to live rows, so repeating what the body already did is a
+  // no-op rather than an overwrite.
+  onFailure: async ({ payload, error }) => {
+    await stopPendingNodeRuns(payload.runId)
+    await finishRun({
+      runId: payload.runId,
+      status: "failed",
+      error: error instanceof Error ? error.message : String(error),
+    })
+  },
+
   run: async (payload: WorkflowRunPayload) => {
     const { runId, workflowId, graphHash } = payload
 
