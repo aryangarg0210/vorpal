@@ -170,7 +170,9 @@ export type NodeExecutor = {
  * `single` — one run with the values as they are.
  * `map`    — one run per item of the mapped port, dispatched in parallel, with
  *   every output collected back into an array in input order. `port` names
- *   which input drove the split; `count` is how many runs that means.
+ *   which input drove the split; `count` is how many runs that means, and may
+ *   be 0 — an empty list is a legitimate result upstream, and the node's
+ *   outputs are then empty arrays rather than the node being skipped.
  *
  * Produced by `planFanOut` and consumed by the orchestrator, so the decision is
  * made once, from the declaration, rather than re-derived at each dispatch.
@@ -190,10 +192,13 @@ export function planFanOut(
   ports: readonly { id: PortId; fanOut: "broadcast" | "map" }[],
   values: Readonly<Record<PortId, PortValue>>
 ): { plan: FanOutPlan; issues: PortIssue[] } {
+  // An empty array still counts as mapped. Treating it as unmapped would fall
+  // through to `single` and run the node once holding `[]` — a model call on
+  // zero images, billed, whose output nothing downstream can line up against.
+  // `count: 0` says the honest thing: no runs, and every output an empty array.
   const mapped = ports.filter((port) => {
     if (port.fanOut !== "map") return false
-    const value = values[port.id]
-    return Array.isArray(value) && value.length > 0
+    return Array.isArray(values[port.id])
   })
 
   if (mapped.length === 0) return { plan: { kind: "single" }, issues: [] }

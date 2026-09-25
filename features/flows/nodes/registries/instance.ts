@@ -206,12 +206,31 @@ export function resolveNode(
 
   // Dynamic ports are appended per policy so their relative order is the order
   // the user created them in, independent of the declared ports around them.
+  //
+  // Declared ids win on collision. `createDynamicPort` reserves them through
+  // `taken`, so a fresh port can never collide — but a graph saved before the
+  // definition grew a static port can, and resolving both would put two handles
+  // under one id and let one `values` entry stand for two ports. The declared
+  // port is the authoritative one, so the stored port is dropped rather than
+  // shadowing it.
+  const declaredIds = new Set<PortId>([
+    ...base.inputs.map((port) => port.id),
+    ...base.outputs.map((port) => port.id),
+  ])
   const dynamicInputs: InputPort[] = []
   const dynamicOutputs: OutputPort[] = []
   for (const policy of definition.dynamicPorts) {
     const grown = materializeDynamicPorts(policy, data.dynamicPorts)
-    dynamicInputs.push(...grown.inputs)
-    dynamicOutputs.push(...grown.outputs)
+    for (const port of grown.inputs) {
+      if (declaredIds.has(port.id)) continue
+      declaredIds.add(port.id)
+      dynamicInputs.push(port)
+    }
+    for (const port of grown.outputs) {
+      if (declaredIds.has(port.id)) continue
+      declaredIds.add(port.id)
+      dynamicOutputs.push(port)
+    }
   }
 
   const issues: PortIssue[] = []
