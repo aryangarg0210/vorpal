@@ -33,6 +33,13 @@ export const workflows = pgTable(
     editedAt: timestamp("edited_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    /**
+     * Set by a delete; the row and everything hanging off it are removed later
+     * by the `maintenance.purge-workflows` schedule. A hard delete cascades
+     * through every run and node run the workflow ever had, which does not
+     * belong inside a request.
+     */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
     // The org list query in full: filter on org_id, exclude templates, order by
@@ -41,7 +48,12 @@ export const workflows = pgTable(
     // cursor comparison resolves to one range scan.
     index("workflows_org_id_edited_at_idx")
       .on(table.orgId, desc(table.editedAt), desc(table.id))
-      .where(sql`${table.isSystem} = false`),
+      .where(sql`${table.isSystem} = false and ${table.deletedAt} is null`),
+    // What the purge schedule scans. Partial, so it holds only the handful of
+    // rows waiting to be purged rather than every workflow.
+    index("workflows_deleted_at_idx")
+      .on(table.deletedAt)
+      .where(sql`${table.deletedAt} is not null`),
     index("workflows_is_system_edited_at_idx").on(
       table.isSystem,
       desc(table.editedAt)
