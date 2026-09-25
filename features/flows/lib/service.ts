@@ -157,17 +157,37 @@ export async function duplicateWorkflow(
   return toSummary(row)
 }
 
+/**
+ * Deletes a workflow, if the caller may.
+ *
+ * Admins may delete any of the org's workflows; members only their own. A
+ * delete that is not an edit can't be undone, so it is the one action a member
+ * is not trusted with on someone else's work.
+ */
 export async function deleteWorkflow(
   workflowId: string,
-  orgId: string
+  orgId: string,
+  actor: { userId: string; isAdmin: boolean }
 ): Promise<{ id: string }> {
-  const row = await repository.deleteWorkflowById(
-    assertWorkflowId(workflowId),
-    assertOrgId(orgId)
-  )
-  if (!row) throw notFound()
+  const id = assertWorkflowId(workflowId)
+  const org = assertOrgId(orgId)
 
-  return row
+  const row = await repository.deleteWorkflowById(
+    id,
+    org,
+    actor.isAdmin ? undefined : actor.userId
+  )
+  if (row) return row
+
+  // Only on the failure path, to tell "not yours" from "not there" without
+  // spending a round trip on every successful delete.
+  if (actor.isAdmin || !(await repository.isWorkflowOwnedByOrg(id, org))) {
+    throw notFound()
+  }
+  throw new WorkflowError(
+    "forbidden",
+    "Only an admin or the person who created this workflow can delete it."
+  )
 }
 
 export async function setWorkflowThumbnail(

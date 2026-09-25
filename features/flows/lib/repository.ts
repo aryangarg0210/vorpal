@@ -196,13 +196,20 @@ export async function updateWorkflowGraph(
   return row ?? null
 }
 
+/** `createdBy`, when given, restricts the delete to that user's workflows. */
 export async function deleteWorkflowById(
   workflowId: string,
-  orgId: string
+  orgId: string,
+  createdBy?: string
 ): Promise<{ id: string } | null> {
   const [row] = await db
     .delete(workflows)
-    .where(ownedByOrg(workflowId, orgId))
+    .where(
+      and(
+        ownedByOrg(workflowId, orgId),
+        createdBy === undefined ? undefined : eq(workflows.userId, createdBy)
+      )
+    )
     .returning({ id: workflows.id })
 
   return row ?? null

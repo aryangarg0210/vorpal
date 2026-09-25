@@ -3,6 +3,7 @@ export type WorkflowErrorCode =
   | "unauthenticated"
   | "not_found"
   | "rate_limited"
+  | "forbidden"
 
 /**
  * Errors that are safe to show a user verbatim. Anything else that escapes the
