@@ -16,7 +16,14 @@
  */
 
 import { createGoogle } from "@ai-sdk/google"
-import { generateText, type ModelMessage } from "ai"
+import {
+  APICallError,
+  createDownload,
+  DownloadError,
+  generateText,
+  type Experimental_DownloadFunction,
+  type ModelMessage,
+} from "ai"
 
 import { LLM_CHAT_NODE_TYPE } from "../../nodes/definitions/llm-chat"
 import type { AssetRef, PortValue } from "../../nodes/registries"
@@ -96,6 +103,82 @@ function stopSequencesOf(value: PortValue | undefined): string[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined
 }
 
+/**
+ * Per-file ceiling for media the provider cannot fetch itself.
+ *
+ * Gemini fetches most https media on its own; the SDK downloads the rest into
+ * this process and inlines it. Its default cap is 2 GiB, far past a `micro`
+ * machine's memory, and Gemini rejects inline requests past about 20 MB anyway.
+ */
+const MAX_INLINE_BYTES = 20 * 1024 * 1024
+
+const downloadCapped = createDownload({ maxBytes: MAX_INLINE_BYTES })
+
+/**
+ * Passes through every URL the model fetches itself and downloads the rest
+ * under the cap. Replaces the SDK default only to lower its size limit.
+ */
+const download: Experimental_DownloadFunction = (requests) =>
+  Promise.all(
+    requests.map(({ url, isUrlSupportedByModel }) =>
+      isUrlSupportedByModel ? null : downloadCapped({ url })
+    )
+  )
+
+/**
+ * Only https URLs reach the provider or the downloader.
+ *
+ * Asset URLs come from the graph, which a client wrote. `http:` would be
+ * fetched in-process in the clear, and anything else — `file:`, `data:` or a
+ * bare path — is not an asset this node should be handed at all.
+ */
+function assertHttpsAsset(asset: AssetRef): void {
+  let url: URL
+  try {
+    url = new URL(asset.url)
+  } catch {
+    throw new PermanentExecutorError(
+      LLM_CHAT_NODE_TYPE,
+      "A media input is not a valid URL."
+    )
+  }
+  if (url.protocol !== "https:") {
+    throw new PermanentExecutorError(
+      LLM_CHAT_NODE_TYPE,
+      "Media inputs must be https URLs."
+    )
+  }
+}
+
+/**
+ * Sorts a provider or download failure into retry-worthy and not.
+ *
+ * `APICallError.isRetryable` is the SDK's own reading of the status: true for
+ * 408, 409, 429 and 5xx. Everything else — a bad request, an invalid key, an
+ * unknown model — fails identically on every attempt, so it is made permanent
+ * and the task stops rather than spending its retry budget on it.
+ */
+function classify(error: unknown): unknown {
+  if (APICallError.isInstance(error) && !error.isRetryable) {
+    return new PermanentExecutorError(
+      LLM_CHAT_NODE_TYPE,
+      `The model provider rejected the request` +
+        (error.statusCode ? ` (${error.statusCode})` : "") +
+        `: ${error.message}`
+    )
+  }
+  if (
+    DownloadError.isInstance(error) &&
+    (error.statusCode === undefined || error.statusCode < 500)
+  ) {
+    return new PermanentExecutorError(
+      LLM_CHAT_NODE_TYPE,
+      `A media input could not be downloaded: ${error.message}`
+    )
+  }
+  return error
+}
+
 /** A model warning as one readable line, without depending on the union's shape. */
 function describeWarning(warning: unknown): string {
   if (typeof warning !== "object" || warning === null) return String(warning)
@@ -132,6 +215,7 @@ export const llmChatExecutor: NodeExecutor = {
       ...assetsOf(values.audio),
       ...assetsOf(values.file),
     ]
+    assets.forEach(assertHttpsAsset)
 
     const messages: ModelMessage[] = [
       {
@@ -154,6 +238,7 @@ export const llmChatExecutor: NodeExecutor = {
     const jsonMode = values.json_mode === true
 
     const result = await generateText({
+      experimental_download: download,
       model: google(input.variantId ?? DEFAULT_MODEL),
       messages,
       instructions: asText(values.system_prompt),
@@ -173,6 +258,8 @@ export const llmChatExecutor: NodeExecutor = {
       // trace row, run state. A second retry loop inside the SDK would burn the
       // task's budget invisibly and report one attempt where several happened.
       maxRetries: 0,
+    }).catch((error: unknown) => {
+      throw classify(error)
     })
 
     // An empty completion is a failure, not an answer.
