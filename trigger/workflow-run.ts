@@ -22,6 +22,10 @@ import {
   planExecution,
   type PlannedNode,
 } from "@/features/flows/execution/plan"
+import {
+  MAX_FAN_OUT_ITEMS,
+  MAX_RUN_DISPATCHES,
+} from "@/features/flows/execution/limits"
 import { queueFor } from "@/features/flows/execution/queues"
 import { nodeRunTags } from "@/features/flows/execution/tags"
 import {
@@ -181,6 +185,9 @@ export const workflowRunTask = task({
     /* --- walk the levels ------------------------------------------------- */
 
     const outputs = new Map<string, Record<PortId, PortValue>>()
+    // Shared across levels: a fan-out's width is only known once its inputs
+    // exist, so the per-run ceiling can only be enforced as levels are reached.
+    const budget = { dispatched: 0 }
 
     try {
       for (const [level, nodeIds] of plan.levels.entries()) {
@@ -194,6 +201,7 @@ export const workflowRunTask = task({
           publish,
           plan,
           payload,
+          budget,
         })
 
         if (!finished.ok) {
@@ -244,6 +252,8 @@ type LevelArgs = {
   publish: () => void
   plan: ReturnType<typeof planExecution>
   payload: WorkflowRunPayload
+  /** Node runs dispatched so far in this workflow run. */
+  budget: { dispatched: number }
 }
 
 /** One dispatched run: which trace row it reports into, and what produced it. */
@@ -266,6 +276,7 @@ async function runLevel(
     steps,
     publish,
     payload,
+    budget,
   } = args
   const { runId, orgId, workflowId, userId } = payload
 
@@ -313,6 +324,13 @@ async function runLevel(
       }
     }
 
+    if (dispatch.items.length > MAX_FAN_OUT_ITEMS) {
+      return {
+        ok: false,
+        error: `${node.resolved.label}: a node can run over at most ${MAX_FAN_OUT_ITEMS} items (got ${dispatch.items.length}).`,
+      }
+    }
+
     const isFanOut = dispatch.plan.kind === "map"
 
     pending.push({
@@ -352,6 +370,17 @@ async function runLevel(
       })
     }
   }
+
+  // Checked before any row is written or any run dispatched, so a run that
+  // would cross the ceiling stops cleanly at a level boundary.
+  const levelDispatches = seeds.filter((seed) => seed.state === "queued").length
+  if (budget.dispatched + levelDispatches > MAX_RUN_DISPATCHES) {
+    return {
+      ok: false,
+      error: `This run would start more than ${MAX_RUN_DISPATCHES} node runs. Reduce the number of items being processed.`,
+    }
+  }
+  budget.dispatched += levelDispatches
 
   const traceIds = await insertNodeRuns(seeds)
 

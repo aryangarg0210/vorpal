@@ -35,6 +35,7 @@ import {
   type FlowEdge,
   type FlowNode,
 } from "./graph"
+import { MAX_GRAPH_EDGES, MAX_GRAPH_NODES } from "./limits"
 
 export type PlanIssueCode =
   | "malformed"
@@ -42,6 +43,7 @@ export type PlanIssueCode =
   | "unknown-type"
   | "no-terminal"
   | "too-many"
+  | "too-large"
   | "cycle"
   | "unknown-port"
   | "not-connectable"
@@ -111,6 +113,19 @@ export function planExecution(graph: {
     issues.push({ ...issue, severity: "error" })
   const warn = (issue: Omit<PlanIssue, "severity">) =>
     issues.push({ ...issue, severity: "warning" })
+
+  // Checked on the raw arrays, before any parsing: the size of a graph is the
+  // one thing a hostile client controls outright, and parsing is the first
+  // thing that would pay for it.
+  const nodeCount = graph.nodes?.length ?? 0
+  const edgeCount = graph.edges?.length ?? 0
+  if (nodeCount > MAX_GRAPH_NODES || edgeCount > MAX_GRAPH_EDGES) {
+    fail({
+      code: "too-large",
+      message: `A workflow can have at most ${MAX_GRAPH_NODES} nodes and ${MAX_GRAPH_EDGES} connections (found ${nodeCount} and ${edgeCount}).`,
+    })
+    return { nodes: [], levels: [], edges: [], issues, runnable: false }
+  }
 
   const parsed = parseGraph(graph)
 

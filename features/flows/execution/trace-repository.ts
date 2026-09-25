@@ -236,31 +236,54 @@ export type NodeRunSeed = {
  * level is in flight shows every step it is waiting on instead of an empty list
  * that fills in as results arrive.
  */
+/** Rows per insert statement. */
+const INSERT_CHUNK = 1_000
+
+/** Update statements per batched round trip. */
+const UPDATE_CHUNK = 100
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const parts: T[][] = []
+  for (let offset = 0; offset < items.length; offset += size) {
+    parts.push(items.slice(offset, offset + size))
+  }
+  return parts
+}
+
 export async function insertNodeRuns(
   seeds: readonly NodeRunSeed[]
 ): Promise<Map<string, string>> {
   if (seeds.length === 0) return new Map()
 
-  const rows = await db
-    .insert(workflowNodeRuns)
-    .values(
-      seeds.map((seed) => ({
-        runId: seed.runId,
-        orgId: seed.orgId,
-        nodeId: seed.nodeId,
-        nodeType: seed.nodeType,
-        variantId: seed.variantId,
-        level: seed.level,
-        itemIndex: seed.itemIndex,
-        itemCount: seed.itemCount,
-        state: seed.state,
-      }))
+  // Chunked into one batched round trip. Postgres caps a statement at 65,535
+  // bind parameters, and nine columns a row reaches that near 7,000 rows.
+  const statements = chunk(seeds, INSERT_CHUNK).map((part) =>
+    db
+      .insert(workflowNodeRuns)
+      .values(
+        part.map((seed) => ({
+          runId: seed.runId,
+          orgId: seed.orgId,
+          nodeId: seed.nodeId,
+          nodeType: seed.nodeType,
+          variantId: seed.variantId,
+          level: seed.level,
+          itemIndex: seed.itemIndex,
+          itemCount: seed.itemCount,
+          state: seed.state,
+        }))
+      )
+      .returning({
+        id: workflowNodeRuns.id,
+        nodeId: workflowNodeRuns.nodeId,
+        itemIndex: workflowNodeRuns.itemIndex,
+      })
+  )
+  const rows = (
+    await db.batch(
+      statements as [(typeof statements)[number], ...typeof statements]
     )
-    .returning({
-      id: workflowNodeRuns.id,
-      nodeId: workflowNodeRuns.nodeId,
-      itemIndex: workflowNodeRuns.itemIndex,
-    })
+  ).flat()
 
   // Keyed by node and item, because a fan-out gives one node several rows and
   // the caller needs to address them individually to report each item's result.
@@ -326,11 +349,13 @@ export async function updateNodeRuns(
       .where(eq(workflowNodeRuns.id, update.id))
   )
 
-  // `db.batch` is typed as a non-empty tuple, which the guard above satisfies
-  // but the compiler cannot see through an array `map`.
-  await db.batch(
-    statements as [(typeof statements)[number], ...typeof statements]
-  )
+  // Sent in chunks: each row can carry several truncated JSON values, and one
+  // HTTP request holding a whole 500-item level would be tens of megabytes.
+  // `db.batch` is typed as a non-empty tuple, which `chunk` guarantees but the
+  // compiler cannot see through an array `map`.
+  for (const part of chunk(statements, UPDATE_CHUNK)) {
+    await db.batch(part as [(typeof part)[number], ...typeof part])
+  }
 }
 
 /**
