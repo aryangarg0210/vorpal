@@ -86,9 +86,15 @@ export function workflowRunTags(args: {
 /**
  * Tags for one node's child run.
  *
- * It repeats the run and flow tags on purpose. A child that only carried
- * `node:` would be unfindable from the run that owns it, and the run drawer
- * needs exactly that lookup to attach a child's logs to the step it belongs to.
+ * It repeats the run tag on purpose. A child that only carried `node:` would be
+ * unfindable from the run that owns it, and the run drawer needs exactly that
+ * lookup to attach a child's logs to the step it belongs to.
+ *
+ * It must *not* carry `flow:`. That tag is the canvas subscription, and a child
+ * filed under it streams every node run of a sixty-way fan-out to every open
+ * canvas — and, being newer than its orchestrator, is what "the latest run"
+ * would resolve to, painting no node states at all. The flow is one hop away
+ * through the run.
  *
  * `itemIndex` is deliberately *not* a tag. A sixty-way fan-out would file sixty
  * distinct tags against one workflow, and the tag list is a query vocabulary,
@@ -97,7 +103,6 @@ export function workflowRunTags(args: {
  */
 export function nodeRunTags(args: {
   orgId: string
-  workflowId: string
   runId: string
   nodeId: string
   nodeType: string
@@ -107,7 +112,6 @@ export function nodeRunTags(args: {
   return buildTags([
     tag("run", args.runId),
     tag("node", args.nodeId),
-    tag("flow", args.workflowId),
     tag("org", args.orgId),
     tag("type", args.nodeType),
     args.variantId ? tag("variant", args.variantId) : undefined,
