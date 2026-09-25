@@ -3,6 +3,7 @@
 import { createContext, useContext, useMemo } from "react"
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks"
 
+import { workflowSubscriptionTag } from "@/features/flows/execution/tags"
 import type { NodeRunState } from "@/features/flows/nodes/registries"
 import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
 
@@ -29,6 +30,12 @@ type RunsContextValue = {
   error?: Error
 }
 
+/** Must match the `id` of `workflowRunTask`, which cannot be imported here. */
+const WORKFLOW_RUN_TASK_ID = "workflow.run"
+
+/** How far back the subscription reaches when a canvas opens. */
+const RUN_WINDOW = "1d"
+
 const RunsContext = createContext<RunsContextValue | null>(null)
 
 export function WorkflowRunsProvider({
@@ -42,13 +49,29 @@ export function WorkflowRunsProvider({
   children: React.ReactNode
 }) {
   const { runs, error } = useRealtimeRunsWithTag<typeof workflowRunTask>(
-    `flow:${workflowId}`,
-    { accessToken }
+    workflowSubscriptionTag(workflowId),
+    {
+      accessToken,
+      // The payload is the Request node's input, which nothing here reads and
+      // which can be large. `output` stays: a finished run's steps live there.
+      skipColumns: ["payload"],
+      // Bounds what a canvas downloads on connect. Older runs belong to the
+      // trace tables, not to a live socket.
+      createdAt: RUN_WINDOW,
+    }
+  )
+
+  // Only orchestrator runs describe the whole graph. Node runs are no longer
+  // filed under `flow:`, but a run tagged before that change, or a task added
+  // later with the wrong tags, must not become "the latest run".
+  const orchestratorRuns = useMemo(
+    () => runs.filter((run) => run.taskIdentifier === WORKFLOW_RUN_TASK_ID),
+    [runs]
   )
 
   const value = useMemo<RunsContextValue>(
-    () => ({ runs, error }),
-    [runs, error]
+    () => ({ runs: orchestratorRuns, error }),
+    [orchestratorRuns, error]
   )
 
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>

@@ -430,7 +430,6 @@ async function runLevel(
         options: {
           tags: nodeRunTags({
             orgId,
-            workflowId,
             runId,
             nodeId: node.id,
             nodeType: node.type,
