@@ -28,6 +28,7 @@ import {
   attachTriggerRun,
   createRun,
   ensureGraphSnapshot,
+  finishRun,
 } from "./trace-repository"
 
 export type StartRunInput = {
@@ -53,6 +54,15 @@ export type StartRunResult =
 /** How long the canvas can watch a run before it needs a fresh token. */
 const SUBSCRIPTION_TTL = "1h"
 
+/**
+ * How long a run may wait in the queue before Trigger.dev expires it.
+ *
+ * On the free plan's ten concurrent runs a backlog is realistic, and a run
+ * that starts an hour after the user pressed Run is one nobody is watching.
+ * Expired runs are reconciled by the `maintenance.stale-runs` sweep.
+ */
+const QUEUE_TTL = "1h"
+
 export async function startWorkflowRun(
   input: StartRunInput
 ): Promise<StartRunResult> {
@@ -76,24 +86,37 @@ export async function startWorkflowRun(
     values: input.input,
   })
 
-  const handle = await tasks.trigger<typeof workflowRunTask>(
-    "workflow.run",
-    {
-      runId,
-      orgId,
-      workflowId,
-      userId,
-      graphHash: snapshot.hash,
-      input: input.input,
-    },
-    {
-      tags: workflowRunTags({ orgId, workflowId, runId, userId }),
-      // Our run id, so a retrigger of the same row can never produce two runs.
-      // Scoped to the run rather than globally: pressing Run again is a new run,
-      // and should be.
-      idempotencyKey: runId,
-    }
-  )
+  const handle = await tasks
+    .trigger<typeof workflowRunTask>(
+      "workflow.run",
+      {
+        runId,
+        orgId,
+        workflowId,
+        userId,
+        graphHash: snapshot.hash,
+        input: input.input,
+      },
+      {
+        tags: workflowRunTags({ orgId, workflowId, runId, userId }),
+        // Our run id, so a retrigger of the same row can never produce two runs.
+        // Scoped to the run rather than globally: pressing Run again is a new
+        // run, and should be.
+        idempotencyKey: runId,
+        ttl: QUEUE_TTL,
+      }
+    )
+    .catch(async (error: unknown) => {
+      // The row already exists, so a dispatch that fails must close it:
+      // otherwise it sits in `queued` forever, counted as live by anything
+      // that asks.
+      await finishRun({
+        runId,
+        status: "failed",
+        error: "The run could not be started. Please try again.",
+      })
+      throw error
+    })
 
   await attachTriggerRun(runId, handle.id)
 
