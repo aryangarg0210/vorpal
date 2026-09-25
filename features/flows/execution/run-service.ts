@@ -83,7 +83,7 @@ export async function startWorkflowRun(
   const snapshot = snapshotGraph(input.graph)
   await ensureGraphSnapshot(snapshot.hash, snapshot.graph)
 
-  const runId = await createRun({
+  const { id: runId, createdAt } = await createRun({
     orgId,
     workflowId,
     userId,
@@ -100,6 +100,7 @@ export async function startWorkflowRun(
         workflowId,
         userId,
         graphHash: snapshot.hash,
+        runCreatedAt: createdAt.toISOString(),
         input: input.input,
       },
       {
@@ -119,6 +120,7 @@ export async function startWorkflowRun(
         runId,
         status: "failed",
         error: "The run could not be started. Please try again.",
+        since: createdAt,
       })
       throw error
     })

@@ -59,8 +59,8 @@ export const staleRunsTask = schedules.task({
           : `The run ended unexpectedly (${run.status.toLowerCase()}).`
       }
 
-      await stopPendingNodeRuns(row.id)
-      await finishRun({ runId: row.id, status, error })
+      await stopPendingNodeRuns(row.id, row.createdAt)
+      await finishRun({ runId: row.id, status, error, since: row.createdAt })
       closed += 1
     }
 

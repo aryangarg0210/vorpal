@@ -14,7 +14,7 @@
  * atomically, which is what these call sites actually need.
  */
 
-import { and, asc, eq, inArray, lt, sql } from "drizzle-orm"
+import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import {
@@ -116,7 +116,7 @@ export async function createRun(input: {
   userId?: string
   graphHash: string
   values?: Record<string, PortValue>
-}): Promise<string> {
+}): Promise<{ id: string; createdAt: Date }> {
   const [row] = await db
     .insert(workflowRuns)
     .values({
@@ -127,9 +127,9 @@ export async function createRun(input: {
       input: truncateForTrace(input.values),
       status: "queued",
     })
-    .returning({ id: workflowRuns.id })
+    .returning({ id: workflowRuns.id, createdAt: workflowRuns.createdAt })
 
-  return row.id
+  return row
 }
 
 /** Records which Trigger.dev run is orchestrating, once it has been triggered. */
@@ -162,6 +162,8 @@ export async function finishRun(input: {
   status: "succeeded" | "failed" | "canceled"
   output?: Record<PortId, PortValue>
   error?: string
+  /** The run row's `created_at`. Bounds the node-run rollup; see `nodeRunsSince`. */
+  since: Date
 }): Promise<void> {
   const finishedAt = new Date()
 
@@ -180,7 +182,7 @@ export async function finishRun(input: {
       // Rolled up from the children, so nothing has to keep a running total in
       // memory across a run that may last an hour. Integer micros, so this is an
       // integer sum rather than the `numeric` arithmetic it used to be.
-      costUsdMicros: sql`(select sum(${workflowNodeRuns.costUsdMicros}) from ${workflowNodeRuns} where ${workflowNodeRuns.runId} = ${input.runId})`,
+      costUsdMicros: sql`(select sum(${workflowNodeRuns.costUsdMicros}) from ${workflowNodeRuns} where ${workflowNodeRuns.runId} = ${input.runId} and ${workflowNodeRuns.createdAt} >= ${input.since.toISOString()}::timestamptz)`,
     })
     .where(and(eq(workflowRuns.id, input.runId), isLive))
 }
@@ -240,6 +242,19 @@ export async function listStaleRuns(
 /* -------------------------------------------------------------------------- */
 /* Node runs                                                                  */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * Every read or write of `workflow_node_runs` below takes `since`: the owning
+ * run row's `created_at`.
+ *
+ * The table is partitioned by day on `created_at`, and a filter on `id` or
+ * `run_id` alone cannot tell Postgres which partition holds the row, so it
+ * probes every one of them — fourteen or more index lookups where one would
+ * do. A node row is always inserted after its run row, by the same database
+ * clock, so `created_at >= since` is exact rather than a guess, and it is what
+ * lets the planner skip every older partition.
+ */
+const nodeRunsSince = (since: Date) => gte(workflowNodeRuns.createdAt, since)
 
 export type NodeRunSeed = {
   runId: string
@@ -350,7 +365,8 @@ export type NodeRunUpdate = {
  * hand-written form would trade readability for nothing.
  */
 export async function updateNodeRuns(
-  updates: readonly NodeRunUpdate[]
+  updates: readonly NodeRunUpdate[],
+  since: Date
 ): Promise<void> {
   if (updates.length === 0) return
 
@@ -371,7 +387,7 @@ export async function updateNodeRuns(
         finishedAt: update.finishedAt,
         durationMs: update.durationMs,
       })
-      .where(eq(workflowNodeRuns.id, update.id))
+      .where(and(eq(workflowNodeRuns.id, update.id), nodeRunsSince(since)))
   )
 
   // Sent in chunks: each row can carry several truncated JSON values, and one
@@ -390,21 +406,28 @@ export async function updateNodeRuns(
  * mid-level leaves rows sitting in `queued` forever, and a drawer showing a
  * permanent spinner is worse than one showing a stop.
  */
-export async function stopPendingNodeRuns(runId: string): Promise<void> {
+export async function stopPendingNodeRuns(
+  runId: string,
+  since: Date
+): Promise<void> {
   await db
     .update(workflowNodeRuns)
     .set({ state: "stopped", finishedAt: new Date() })
     .where(
-      sql`${workflowNodeRuns.runId} = ${runId} and ${workflowNodeRuns.state} in ('queued', 'running')`
+      and(
+        eq(workflowNodeRuns.runId, runId),
+        nodeRunsSince(since),
+        sql`${workflowNodeRuns.state} in ('queued', 'running')`
+      )
     )
 }
 
 /** The full trace for one run, in the order the drawer renders it. */
-export async function getNodeRuns(runId: string) {
+export async function getNodeRuns(runId: string, since: Date) {
   return db
     .select()
     .from(workflowNodeRuns)
-    .where(eq(workflowNodeRuns.runId, runId))
+    .where(and(eq(workflowNodeRuns.runId, runId), nodeRunsSince(since)))
     .orderBy(workflowNodeRuns.level, workflowNodeRuns.nodeId)
 }
 
