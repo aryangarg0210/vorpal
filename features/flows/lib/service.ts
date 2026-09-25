@@ -195,8 +195,11 @@ export async function setWorkflowThumbnail(
   orgId: string,
   thumbnailUrl: string | null
 ): Promise<WorkflowSummary> {
-  if (thumbnailUrl !== null && !isHttpUrl(thumbnailUrl)) {
-    throw new WorkflowError("validation", "Enter a valid image URL.")
+  if (thumbnailUrl !== null && !isHttpsUrl(thumbnailUrl)) {
+    throw new WorkflowError(
+      "validation",
+      "Enter a valid image URL starting with https://."
+    )
   }
 
   const row = await repository.updateWorkflowThumbnail(
@@ -228,10 +231,15 @@ export async function saveWorkflowGraph(
   return toSummary(row)
 }
 
-function isHttpUrl(value: string): boolean {
+/**
+ * https only. The thumbnail is rendered for every member of the org, and an
+ * `http:` image is blocked as mixed content on an https page at best, and at
+ * worst a request in the clear that any network hop can watch or replace.
+ */
+function isHttpsUrl(value: string): boolean {
   try {
     const url = new URL(value)
-    return url.protocol === "http:" || url.protocol === "https:"
+    return url.protocol === "https:"
   } catch {
     return false
   }
