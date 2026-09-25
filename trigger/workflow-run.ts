@@ -74,6 +74,11 @@ export type WorkflowRunPayload = {
   userId: string
   /** Identifies the frozen graph. The canvas may have moved on since. */
   graphHash: string
+  /**
+   * The run row's `created_at`, as ISO. Every node-run query is bounded by it
+   * so Postgres reads only the partitions this run can have written to.
+   */
+  runCreatedAt: string
   /** Values for the Request node's fields, keyed by their public labels. */
   input?: Record<string, PortValue>
 }
@@ -115,16 +120,19 @@ export const workflowRunTask = task({
   // are guarded to live rows, so repeating what the body already did is a
   // no-op rather than an overwrite.
   onFailure: async ({ payload, error }) => {
-    await stopPendingNodeRuns(payload.runId)
+    const since = new Date(payload.runCreatedAt)
+    await stopPendingNodeRuns(payload.runId, since)
     await finishRun({
       runId: payload.runId,
       status: "failed",
       error: error instanceof Error ? error.message : String(error),
+      since,
     })
   },
 
   run: async (payload: WorkflowRunPayload) => {
     const { runId, workflowId, graphHash } = payload
+    const since = new Date(payload.runCreatedAt)
 
     await markRunStarted(runId)
 
@@ -134,6 +142,7 @@ export const workflowRunTask = task({
         runId,
         status: "failed",
         error: "The graph for this run could not be found.",
+        since,
       })
       throw new Error(`No graph snapshot for hash ${graphHash}`)
     }
@@ -152,6 +161,7 @@ export const workflowRunTask = task({
         runId,
         status: "failed",
         error: errors.join("\n"),
+        since,
       })
       return { ok: false as const, issues: plan.issues }
     }
@@ -212,8 +222,13 @@ export const workflowRunTask = task({
         })
 
         if (!finished.ok) {
-          await stopPendingNodeRuns(runId)
-          await finishRun({ runId, status: "failed", error: finished.error })
+          await stopPendingNodeRuns(runId, since)
+          await finishRun({
+            runId,
+            status: "failed",
+            error: finished.error,
+            since,
+          })
           publish()
           await metadata.flush()
           return { ok: false as const, error: finished.error }
@@ -224,11 +239,12 @@ export const workflowRunTask = task({
       // this metadata is the only record the canvas ever sees of where it got to.
       publish()
       await metadata.flush()
-      await stopPendingNodeRuns(runId)
+      await stopPendingNodeRuns(runId, since)
       await finishRun({
         runId,
         status: "failed",
         error: error instanceof Error ? error.message : String(error),
+        since,
       })
       throw error
     }
@@ -237,7 +253,7 @@ export const workflowRunTask = task({
 
     const output = collectResponse(plan.nodes, incomingByNode, outputs)
 
-    await finishRun({ runId, status: "succeeded", output })
+    await finishRun({ runId, status: "succeeded", output, since })
     publish()
     await metadata.flush()
 
@@ -286,6 +302,7 @@ async function runLevel(
     budget,
   } = args
   const { runId, orgId, workflowId, userId } = payload
+  const since = new Date(payload.runCreatedAt)
 
   const seeds: NodeRunSeed[] = []
   const pending: {
@@ -507,7 +524,7 @@ async function runLevel(
   publish()
   await metadata.flush()
 
-  if (updates.length > 0) await updateNodeRuns(updates)
+  if (updates.length > 0) await updateNodeRuns(updates, since)
 
   if (batchItems.length === 0) return { ok: true }
 
@@ -623,7 +640,7 @@ async function runLevel(
     }
   }
 
-  await updateNodeRuns(resultUpdates)
+  await updateNodeRuns(resultUpdates, since)
   publish()
   await metadata.flush()
 
