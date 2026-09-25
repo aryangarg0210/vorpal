@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored agent skills (scripts and templates from skills.sh) are not
+    // application code and follow their authors' lint rules, not ours.
+    ".agents/**",
+    ".claude/**",
   ]),
 ]);
 
