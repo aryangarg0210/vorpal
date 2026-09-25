@@ -1,4 +1,8 @@
-export type WorkflowErrorCode = "validation" | "unauthenticated" | "not_found"
+export type WorkflowErrorCode =
+  | "validation"
+  | "unauthenticated"
+  | "not_found"
+  | "rate_limited"
 
 /**
  * Errors that are safe to show a user verbatim. Anything else that escapes the

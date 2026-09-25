@@ -20,3 +20,15 @@ export const MAX_FAN_OUT_ITEMS = 100
 
 /** Node runs one workflow run may dispatch across all of its levels. */
 export const MAX_RUN_DISPATCHES = 500
+
+/**
+ * Runs one org may have queued or running at once.
+ *
+ * The free plan runs ten tasks at a time across every tenant. Without a
+ * per-org ceiling one org pressing Run repeatedly owns all ten, and everyone
+ * else's runs wait behind it.
+ */
+export const MAX_LIVE_RUNS_PER_ORG = 3
+
+/** Runs one org may start in a rolling 24 hours. */
+export const MAX_DAILY_RUNS_PER_ORG = 100

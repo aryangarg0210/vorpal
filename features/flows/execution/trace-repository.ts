@@ -185,6 +185,31 @@ export async function finishRun(input: {
     .where(and(eq(workflowRuns.id, input.runId), isLive))
 }
 
+/**
+ * An org's live runs and its runs in the last day, in one round trip.
+ *
+ * The time bound goes first so `workflow_runs_org_created_at_idx` serves both
+ * counts; live runs older than a day are a subset the stale-run sweep closes.
+ */
+export async function countOrgRuns(
+  orgId: string
+): Promise<{ live: number; lastDay: number }> {
+  const [row] = await db
+    .select({
+      live: sql<number>`count(*) filter (where ${isLive})::int`,
+      lastDay: sql<number>`count(*)::int`,
+    })
+    .from(workflowRuns)
+    .where(
+      and(
+        eq(workflowRuns.orgId, orgId),
+        sql`${workflowRuns.createdAt} > now() - interval '1 day'`
+      )
+    )
+
+  return { live: row?.live ?? 0, lastDay: row?.lastDay ?? 0 }
+}
+
 export type StaleRun = {
   id: string
   triggerRunId: string | null
