@@ -33,7 +33,7 @@ const GEMINI_MODELS = [
   { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
   { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
   { value: "gemini-3.7-flash", label: "Gemini 3.7 Flash", badge: "new" },
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }, // paid keys only
   { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
 ] as const
 
@@ -135,9 +135,18 @@ export const llmChatNode = defineNode({
     ),
     input.number("max_tokens", {
       label: "Max Tokens",
-      defaultValue: 1024,
+      // Sized for reasoning models, which is every Gemini variant here. Their
+      // reasoning tokens are billed against this same ceiling before a single
+      // token of the answer is emitted — measured, a one-word reply spent 63
+      // tokens reasoning and 1 answering. A cap of 1024 is therefore not "a
+      // thousand tokens of answer", it is a thousand shared with a process the
+      // prompt has no direct control over, and a long prompt can exhaust it
+      // before the model says anything at all.
+      defaultValue: 8192,
       group: "settings",
       order: 14,
+      tooltip:
+        "Shared between the model's internal reasoning and its reply. Set it too low and the reply comes back empty.",
       validation: { min: 1, max: 200_000, integer: true },
     }),
     input.text("stop_sequences", {
@@ -203,8 +212,14 @@ export const llmChatNode = defineNode({
       {
         id: "gemini-2.5-pro",
         label: "Gemini 2.5 Pro",
-        description: "Strongest reasoning, slower and dearer.",
+        description: "Strongest reasoning. Requires a billed API key.",
         icon: "sparkles",
+        // Google grants the Pro tiers *zero* free-tier quota — 0 requests per
+        // minute and 0 per day, not a small allowance. On an unbilled key this
+        // variant fails on the first call with a quota error that names neither
+        // the plan nor the model, so the badge is the only warning a user gets
+        // before spending a run finding out.
+        badge: "paid",
         capabilities: ["vision", "audio", "video", "tools", "json-mode"],
         defaults: { temperature: 1 },
         execution: GEMINI_EXECUTION,
@@ -225,7 +240,27 @@ export const llmChatNode = defineNode({
     taskId: "llm.chat",
     // Bucketed by provider because the ceiling that matters belongs to the
     // upstream rate limit, which every node pointed at Google shares.
-    concurrency: { scope: "provider", limit: 50 },
+    /**
+     * Deliberately small, and smaller than it looks like it should be.
+     *
+     * A concurrency limit bounds how many calls are *in flight*; Google's free
+     * tier bounds how many are made *per minute* — as few as 5 RPM and 20 per
+     * day on the Flash models, 15 RPM and 500 per day on the Lite ones. Those
+     * are different quantities, and no concurrency setting expresses a rate:
+     * at 5 in flight with a two-second call, this queue would issue about 150
+     * requests a minute and spend most of them collecting 429s.
+     *
+     * So this number is a blast-radius control, not the rate limiter. The real
+     * defence against exceeding a provider's rate is the task's retry policy
+     * backing off on a 429, which is why `llm.gemini.chat` treats a rate-limit
+     * failure as retryable while treating a refusal as permanent.
+     *
+     * `scope: "provider"` means one ceiling shared by every tenant, which is
+     * honest while the API key is also shared. The day keys become per-tenant,
+     * this becomes `scope: "org"` and the limit rises to whatever that tenant's
+     * own plan allows.
+     */
+    concurrency: { scope: "provider", limit: 5 },
     retry: { maxAttempts: 3, minTimeoutMs: 1_000, factor: 2 },
     timeoutMs: 120_000,
     // Sampling, so identical inputs promise nothing about identical outputs —

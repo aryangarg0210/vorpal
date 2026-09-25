@@ -214,21 +214,29 @@ function validateDefinition(definition: NodeDefinition): void {
   // Inputs and outputs share one namespace because React Flow handle ids are
   // unique per node, not per side. Two ports named `image` would make an edge
   // ambiguous the moment the graph is reloaded.
-  const seen = new Set<PortId>()
-  const allPorts: Port[] = [...definition.inputs, ...definition.outputs]
-  for (const port of allPorts) {
-    if (seen.has(port.id)) fail(`duplicate port id "${port.id}".`)
+  //
+  // Extracted rather than inlined because a variant's added ports have to
+  // satisfy exactly the same rules, against the port set *that variant* ends up
+  // with. Two copies of these checks is how the variant path drifted from the
+  // base path in the first place.
+  const checkPort = (port: Port, seen: Set<PortId>, origin: string) => {
+    if (seen.has(port.id)) fail(`${origin} duplicate port id "${port.id}".`)
     seen.add(port.id)
 
-    if (port.types.length === 0) fail(`port "${port.id}" declares no types.`)
+    if (port.types.length === 0)
+      fail(`${origin} port "${port.id}" declares no types.`)
     for (const type of port.types) {
       if (!isPortTypeId(type))
-        fail(`port "${port.id}" has unknown type "${type}".`)
+        fail(`${origin} port "${port.id}" has unknown type "${type}".`)
     }
     if (port.group && !definition.groups.some((g) => g.id === port.group)) {
-      fail(`port "${port.id}" references unknown group "${port.group}".`)
+      fail(`${origin} port "${port.id}" references unknown group "${port.group}".`)
     }
   }
+
+  const seen = new Set<PortId>()
+  const allPorts: Port[] = [...definition.inputs, ...definition.outputs]
+  for (const port of allPorts) checkPort(port, seen, "")
 
   // --- behavior vs handles ------------------------------------------------
   // A trigger may still carry configuration a person fills in; what it may not
@@ -315,6 +323,32 @@ function validateDefinition(definition: NodeDefinition): void {
       // would remove the only way to change it back.
       if (variant.inputs?.omit?.includes(variants.portId)) {
         fail(`variant "${variant.id}" omits its own selector port.`)
+      }
+
+      // Added ports go through the same checks as declared ones, against the
+      // namespace this variant actually resolves to: base ports minus what it
+      // omits. Without this a variant could add a port whose id already exists,
+      // and `applyPatch` would happily return both — one id, two handles, and
+      // every edge that landed on it ambiguous on the next load.
+      //
+      // Checking against the post-omit set is deliberate: replacing a port by
+      // omitting it and adding a differently-typed one under the same id is a
+      // legitimate thing for a variant to do.
+      const omitted = new Set<PortId>([
+        ...(variant.inputs?.omit ?? []),
+        ...(variant.outputs?.omit ?? []),
+      ])
+      const variantSeen = new Set<PortId>(
+        allPorts
+          .filter((port) => !omitted.has(port.id))
+          .map((port) => port.id)
+      )
+      const origin = `variant "${variant.id}":`
+      for (const port of variant.inputs?.add ?? []) {
+        checkPort(port, variantSeen, origin)
+      }
+      for (const port of variant.outputs?.add ?? []) {
+        checkPort(port, variantSeen, origin)
       }
     }
 

@@ -167,6 +167,7 @@ export {
 export {
   handleIdFor,
   isOpenSlot,
+  matchPortTypes,
   topologicalOrder,
   validateConnection,
   wiredInputsOf,

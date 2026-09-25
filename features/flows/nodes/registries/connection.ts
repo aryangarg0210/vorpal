@@ -140,7 +140,7 @@ export function validateConnection(args: {
     }
   }
 
-  const matched = matchTypes(sourcePort, targetPort)
+  const matched = matchPortTypes(sourcePort, targetPort)
   if (!matched) {
     return {
       ok: false,
@@ -197,8 +197,12 @@ export function validateConnection(args: {
  * A multi-typed source is only accepted when *every* type it might produce fits
  * the target — the value is not known until the node runs, so "one of its types
  * would work" is not good enough to promise the downstream node anything.
+ *
+ * Exported because the executor asks the same question of edges already saved,
+ * where `validateConnection` cannot be reused: that function also checks for a
+ * duplicate against the edge list, and an existing edge always finds itself.
  */
-function matchTypes(
+export function matchPortTypes(
   sourcePort: ResolvedOutputPort,
   targetPort: ResolvedInputPort
 ): PortTypeId | null {
