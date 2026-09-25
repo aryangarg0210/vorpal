@@ -1,0 +1,121 @@
+/**
+ * Starting a run, and everything that has to be true before one starts.
+ *
+ * The order matters and is not arbitrary:
+ *
+ *   1. **Snapshot first.** The canvas keeps moving; the run must not. Freezing
+ *      the graph before anything else is what makes the trace mean something.
+ *   2. **Plan before charging.** The user gets an immediate, specific verdict on
+ *      an unrunnable graph instead of watching a run start and fail. The task
+ *      plans again from the frozen snapshot, because this verdict was computed
+ *      from a graph the client sent.
+ *   3. **Row before trigger.** The `workflow_runs` row exists before the task is
+ *      dispatched, so a trigger that fails leaves a visible failed run rather
+ *      than nothing at all, and the task is handed a row id it can rely on.
+ */
+
+import { auth, tasks } from "@trigger.dev/sdk"
+
+// Type-only. Importing the task instance would pull the orchestrator, every
+// executor and every provider SDK into the Next.js server bundle.
+import type { workflowRunTask } from "@/trigger/workflow-run"
+
+import type { PortValue } from "../nodes/registries"
+import { planExecution, type PlanIssue } from "./plan"
+import { snapshotGraph } from "./snapshot"
+import { workflowRunTags, workflowSubscriptionTag } from "./tags"
+import {
+  attachTriggerRun,
+  createRun,
+  ensureGraphSnapshot,
+} from "./trace-repository"
+
+export type StartRunInput = {
+  orgId: string
+  userId: string
+  workflowId: string
+  /** The live graph, straight from the canvas. Treated as untrusted. */
+  graph: { nodes: unknown[]; edges: unknown[] }
+  /** Values for the Request node's fields, keyed by their public labels. */
+  input?: Record<string, PortValue>
+}
+
+export type StartRunResult =
+  | {
+      ok: true
+      runId: string
+      triggerRunId: string
+      /** Scoped read token so the canvas can subscribe to this run's progress. */
+      publicAccessToken: string
+    }
+  | { ok: false; issues: PlanIssue[] }
+
+/** How long the canvas can watch a run before it needs a fresh token. */
+const SUBSCRIPTION_TTL = "1h"
+
+export async function startWorkflowRun(
+  input: StartRunInput
+): Promise<StartRunResult> {
+  const { orgId, userId, workflowId } = input
+
+  const plan = planExecution(input.graph)
+  if (!plan.runnable) {
+    // Nothing is written and nothing is charged. The issues carry node and port
+    // ids, so the canvas can mark the offending nodes rather than just toasting.
+    return { ok: false, issues: plan.issues }
+  }
+
+  const snapshot = snapshotGraph(input.graph)
+  await ensureGraphSnapshot(snapshot.hash, snapshot.graph)
+
+  const runId = await createRun({
+    orgId,
+    workflowId,
+    userId,
+    graphHash: snapshot.hash,
+    values: input.input,
+  })
+
+  const handle = await tasks.trigger<typeof workflowRunTask>(
+    "workflow.run",
+    {
+      runId,
+      orgId,
+      workflowId,
+      userId,
+      graphHash: snapshot.hash,
+      input: input.input,
+    },
+    {
+      tags: workflowRunTags({ orgId, workflowId, runId, userId }),
+      // Our run id, so a retrigger of the same row can never produce two runs.
+      // Scoped to the run rather than globally: pressing Run again is a new run,
+      // and should be.
+      idempotencyKey: runId,
+    }
+  )
+
+  await attachTriggerRun(runId, handle.id)
+
+  return {
+    ok: true,
+    runId,
+    triggerRunId: handle.id,
+    publicAccessToken: await createRunsToken(workflowId),
+  }
+}
+
+/**
+ * A read-only token scoped to one workflow's runs.
+ *
+ * Scoped by *tag* rather than by run id so one token covers every run of the
+ * workflow, including ones started later in the same session and ones started by
+ * a collaborator — which is what lets the canvas hold a single subscription
+ * instead of minting a token per press of Run.
+ */
+export async function createRunsToken(workflowId: string): Promise<string> {
+  return auth.createPublicToken({
+    scopes: { read: { tags: [workflowSubscriptionTag(workflowId)] } },
+    expirationTime: SUBSCRIPTION_TTL,
+  })
+}

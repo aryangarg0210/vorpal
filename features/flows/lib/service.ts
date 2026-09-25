@@ -57,6 +57,25 @@ export async function getWorkflowById(
   }
 }
 
+/**
+ * Throws unless the org owns the workflow.
+ *
+ * For anything that acts *as* the workflow — running it, reading its runs —
+ * rather than merely viewing it. Templates are excluded: runs and their
+ * subscription are keyed by workflow id, so a run of a shared template would
+ * be readable by every org that can see the template.
+ */
+export async function assertWorkflowOwned(
+  workflowId: string,
+  orgId: string
+): Promise<void> {
+  const owned = await repository.isWorkflowOwnedByOrg(
+    assertWorkflowId(workflowId),
+    assertOrgId(orgId)
+  )
+  if (!owned) throw notFound()
+}
+
 export async function getAllWorkflows(
   orgId: string,
   options: WorkflowListOptions = {}

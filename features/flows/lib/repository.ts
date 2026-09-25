@@ -72,6 +72,20 @@ export async function findWorkflowById(workflowId: string, orgId: string) {
   return row ?? null
 }
 
+/** Whether the org owns this workflow outright. Templates never qualify. */
+export async function isWorkflowOwnedByOrg(
+  workflowId: string,
+  orgId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: workflows.id })
+    .from(workflows)
+    .where(ownedByOrg(workflowId, orgId))
+    .limit(1)
+
+  return row !== undefined
+}
+
 export async function listOrgWorkflows(
   orgId: string,
   params: {
