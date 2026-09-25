@@ -13,12 +13,21 @@ import "@liveblocks/react-flow/styles.css"
 // `dark` class, so following the OS would ignore an explicit theme choice.
 import "@liveblocks/react-ui/styles/dark/attributes.css"
 
+import { RoomConnectionListener } from "./room-connection-listener"
+
 /**
  * Only set when `liveblocks dev` launched the app, and inlined at build time
  * like every `NEXT_PUBLIC_` value. Left undefined it points at the hosted
  * service, which is what production wants.
  */
 const baseUrl = process.env.NEXT_PUBLIC_LIVEBLOCKS_BASE_URL
+
+/**
+ * A tab hidden this long drops its connection and rejoins when shown again.
+ * An idle background tab otherwise holds a seat in the room and a connection
+ * against the plan's limits indefinitely.
+ */
+const BACKGROUND_KEEP_ALIVE_MS = 5 * 60 * 1000
 
 /**
  * Turns the user ids Liveblocks reports for a room into names and avatars.
@@ -71,7 +80,11 @@ export function WorkflowRoom({ roomId, children }: WorkflowRoomProps) {
       authEndpoint="/api/liveblocks-auth"
       baseUrl={baseUrl}
       resolveUsers={resolveUsers}
+      backgroundKeepAliveTimeout={BACKGROUND_KEEP_ALIVE_MS}
+      // Warns before a tab closes with edits the server has not confirmed.
+      preventUnsavedChanges
     >
+      <RoomConnectionListener />
       {/* A person joins with no pointer on the canvas until they move it, so
           this is the honest starting value rather than a placeholder. Storage
           needs no counterpart: `useLiveblocksFlow` creates the `flow` object

@@ -1,4 +1,5 @@
 import { LiveblocksError } from "@liveblocks/node"
+import { unstable_cache } from "next/cache"
 
 import { getLiveblocks, isLiveblocksDevServer } from "./server"
 
@@ -43,6 +44,32 @@ export async function getOrCreateWorkflowRoom(
   // already carry the grant, so creating the room there buys nothing.
   if (isLiveblocksDevServer) return roomId
 
+  await ensureRoom(roomId, workflowId, orgId)
+  return roomId
+}
+
+/**
+ * The Liveblocks call, cached per room.
+ *
+ * A room's settings never change after creation, so once one exists every
+ * later page open would be an API round trip that learns nothing. The cache
+ * holds only success — a throw is not cached — so a failed create is retried
+ * on the next open.
+ */
+const ensureRoom = unstable_cache(
+  async (roomId: string, workflowId: string, orgId: string) => {
+    await createRoom(roomId, workflowId, orgId)
+    return true
+  },
+  ["liveblocks-room"],
+  { revalidate: 86_400 }
+)
+
+async function createRoom(
+  roomId: string,
+  workflowId: string,
+  orgId: string
+): Promise<void> {
   try {
     await getLiveblocks().getOrCreateRoom(roomId, {
       defaultAccesses: [],
@@ -59,6 +86,4 @@ export async function getOrCreateWorkflowRoom(
     }
     throw error
   }
-
-  return roomId
 }
