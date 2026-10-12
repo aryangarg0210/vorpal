@@ -14,13 +14,17 @@
  *      than nothing at all, and the task is handed a row id it can rely on.
  */
 
-import { auth, tasks } from "@trigger.dev/sdk"
+import { auth, runs, tasks } from "@trigger.dev/sdk"
 
 // Type-only. Importing the task instance would pull the orchestrator, every
 // executor and every provider SDK into the Next.js server bundle.
 import type { workflowRunTask } from "@/trigger/workflow-run"
 
 import { WorkflowError } from "../lib/errors"
+// Registers every node type. The planner reads the registry and nothing else,
+// so without this side-effect import each node is "unknown" and every graph
+// is refused before it can run.
+import "../nodes/definitions"
 import type { PortValue } from "../nodes/registries"
 import { MAX_DAILY_RUNS_PER_ORG, MAX_LIVE_RUNS_PER_ORG } from "./limits"
 import { planExecution, type PlanIssue } from "./plan"
@@ -31,7 +35,9 @@ import {
   createRun,
   countOrgRuns,
   ensureGraphSnapshot,
+  findLiveRunByTriggerId,
   finishRun,
+  stopPendingNodeRuns,
 } from "./trace-repository"
 
 export type StartRunInput = {
@@ -170,5 +176,34 @@ export async function createRunsToken(workflowId: string): Promise<string> {
   return auth.createPublicToken({
     scopes: { read: { tags: [workflowSubscriptionTag(workflowId)] } },
     expirationTime: SUBSCRIPTION_TTL,
+  })
+}
+
+/**
+ * Stops a live run of one workflow.
+ *
+ * The run is found by org and workflow before anything is cancelled, so an id
+ * from the browser can only ever stop this tenant's run. The row is closed
+ * here rather than left to the stale-run sweep: a cancellation does not reach
+ * the orchestrator's `onFailure`, and the sweep would otherwise leave the run
+ * counted against the org's live-run limit for up to half an hour.
+ */
+export async function cancelWorkflowRun(input: {
+  orgId: string
+  workflowId: string
+  triggerRunId: string
+}): Promise<void> {
+  const run = await findLiveRunByTriggerId(input)
+  if (!run) {
+    throw new WorkflowError("not_found", "This run has already finished.")
+  }
+
+  await runs.cancel(input.triggerRunId)
+  await stopPendingNodeRuns(run.id, run.createdAt)
+  await finishRun({
+    runId: run.id,
+    status: "canceled",
+    error: "The run was canceled.",
+    since: run.createdAt,
   })
 }

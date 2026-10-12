@@ -25,6 +25,10 @@ import {
   wait,
 } from "@trigger.dev/sdk"
 
+// Registers every node type before the run plans its graph. The node task
+// imported below registers only its own definition, which would leave the
+// Request and Response nodes unknown here.
+import "@/features/flows/nodes/definitions"
 import {
   planExecution,
   type PlannedNode,
