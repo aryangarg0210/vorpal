@@ -12,7 +12,9 @@ import { toast } from "@/components/ui/toast"
  *
  * Without it a refused or dropped connection is silent: the canvas keeps
  * accepting edits that are going nowhere. Renders nothing; it only listens,
- * and must sit inside `LiveblocksProvider`.
+ * and must sit inside `RoomProvider`: `useErrorListener` only needs the
+ * client, but `useLostConnectionListener` reads the room and throws without
+ * one.
  */
 export function RoomConnectionListener() {
   useErrorListener((error) => {
