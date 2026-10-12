@@ -38,6 +38,7 @@ import {
   MAX_RUN_DISPATCHES,
 } from "@/features/flows/execution/limits"
 import { queueFor } from "@/features/flows/execution/queues"
+import { toPlannableGraph } from "@/features/flows/execution/snapshot"
 import { nodeRunTags } from "@/features/flows/execution/tags"
 import {
   finishRun,
@@ -154,7 +155,7 @@ export const workflowRunTask = task({
     // Planned again here rather than trusted from the caller. The Server Action
     // plans too, so the user gets an instant verdict, but that verdict came from
     // a client-supplied graph and this is the run that spends money.
-    const plan = planExecution(graph)
+    const plan = planExecution(toPlannableGraph(graph))
 
     if (!plan.runnable) {
       const errors = plan.issues

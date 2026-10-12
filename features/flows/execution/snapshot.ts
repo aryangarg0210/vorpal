@@ -21,7 +21,7 @@
 
 import { createHash } from "node:crypto"
 
-import type { NodeInstanceData } from "../nodes/registries"
+import { IDLE_RUN_STATUS, type NodeInstanceData } from "../nodes/registries"
 import { parseGraph, type FlowEdge } from "./graph"
 
 /** A node as the executor sees it: identity, type, and the values it holds. */
@@ -84,6 +84,37 @@ export function canonicalizeGraph(graph: {
   )
 
   return { nodes, edges }
+}
+
+/**
+ * A stored snapshot back in the shape the planner reads.
+ *
+ * The canonical node is flat — it is a hashing format, and `data` is a React
+ * Flow detail — but `parseGraph` reads a node's instance from `data`, as it
+ * arrives from the canvas. Handing it a snapshot as stored made every node
+ * "malformed", so the task refused every run. `run` is restored as idle: the
+ * snapshot dropped it on purpose, and it has no bearing on what executes.
+ */
+export function toPlannableGraph(graph: CanonicalGraph): {
+  nodes: { id: string; type: string; data: NodeInstanceData }[]
+  edges: FlowEdge[]
+} {
+  return {
+    nodes: graph.nodes.map((node) => ({
+      id: node.id,
+      type: node.type,
+      data: {
+        type: node.type,
+        schemaVersion: node.schemaVersion,
+        ...(node.variantId === undefined ? {} : { variantId: node.variantId }),
+        values: node.values as NodeInstanceData["values"],
+        dynamicPorts: node.dynamicPorts,
+        ...(node.label === undefined ? {} : { label: node.label }),
+        run: { ...IDLE_RUN_STATUS },
+      },
+    })),
+    edges: graph.edges,
+  }
 }
 
 /**
