@@ -18,6 +18,8 @@ const eslintConfig = defineConfig([
     ".claude/**",
     // Third-party repos cloned for reference only (gitignored).
     "ref/**",
+    // Bundles `trigger.dev dev` writes locally (gitignored).
+    ".trigger/**",
   ]),
 ]);
 
