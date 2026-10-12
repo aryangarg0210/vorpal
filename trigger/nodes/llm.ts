@@ -13,7 +13,10 @@
 import "@/features/flows/execution/executors"
 
 import { queueDeclarationFor } from "@/features/flows/execution/queues"
-import { llmChatNode } from "@/features/flows/nodes/definitions/llm-chat"
+import {
+  GEMINI_EXECUTION,
+  llmChatNode,
+} from "@/features/flows/nodes/definitions/llm-chat"
 
 import { defineNodeTask } from "./node-task"
 
@@ -38,14 +41,19 @@ import { defineNodeTask } from "./node-task"
  * outlast a minute-long window rather than the couple of seconds a transient
  * network error would need.
  */
-export const llmGeminiChatTask = defineNodeTask("llm.gemini.chat", {
+export const llmGeminiChatTask = defineNodeTask(GEMINI_EXECUTION.taskId, {
   machine: "micro",
   // Read from the node definition rather than restated. The registry already
   // declares `{ scope: "provider", limit: 5 }`, and a second copy of that
   // number here is a copy that will disagree with it one day.
+  //
+  // The provider comes from the Gemini variants' contract, not the node's
+  // base one: the base contract names no provider, so the queue would be
+  // declared as `provider-llm-chat` while the orchestrator — which resolves
+  // the variant — dispatches to `provider-google`.
   queue: queueDeclarationFor(llmChatNode.execution.concurrency, {
     nodeType: llmChatNode.type,
-    provider: llmChatNode.execution.provider,
+    provider: GEMINI_EXECUTION.provider,
   }),
   maxDuration: 300,
   retry: {

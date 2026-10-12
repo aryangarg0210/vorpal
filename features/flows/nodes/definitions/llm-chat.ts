@@ -37,8 +37,15 @@ const GEMINI_MODELS = [
   { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
 ] as const
 
-/** Shared by every Gemini variant; merged over the node's own contract. */
-const GEMINI_EXECUTION = {
+/**
+ * Shared by every Gemini variant; merged over the node's own contract.
+ *
+ * Exported for the task that serves these variants. Its queue name is derived
+ * from `provider`, and so is the queue the orchestrator dispatches to — both
+ * have to read it from here, or the dispatch names a queue the worker never
+ * declared and Trigger.dev refuses it.
+ */
+export const GEMINI_EXECUTION = {
   provider: "google",
   taskId: "llm.gemini.chat",
 } as const
