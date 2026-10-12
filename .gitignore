@@ -40,3 +40,5 @@ next-env.d.ts
 .neon
 
 .trigger
+# reference repos, cloned locally for reading only
+/ref/
