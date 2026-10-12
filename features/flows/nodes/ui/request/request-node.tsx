@@ -21,6 +21,8 @@ import { CSS } from "@dnd-kit/utilities"
 import { GripVertical, Trash2 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useNodeIssue } from "@/features/flows/execution/ui/graph-validation"
+import { useNodeRunView } from "@/features/flows/execution/ui/run-provider"
 import { REQUEST_NODE_TYPE } from "../../definitions/request"
 import {
   defaultControlFor,
@@ -74,6 +76,11 @@ const FIELD_DESCRIPTIONS: Record<PortTypeId, string> = {
 function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
   const definition = nodeRegistry.get(data?.type ?? REQUEST_NODE_TYPE)
 
+  // The latest run's state for this node, from the realtime subscription. It
+  // takes precedence over `data.run`, which is local-only and never written.
+  const liveRun = useNodeRunView(id)
+  const issue = useNodeIssue(id)
+
   /**
    * The stored graph is an unvalidated jsonb blob, so a node saved before a
    * field existed can arrive without it. Filling the gaps here keeps a stale
@@ -85,11 +92,11 @@ function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
       schemaVersion: data?.schemaVersion ?? 1,
       values: data?.values ?? {},
       dynamicPorts: data?.dynamicPorts ?? [],
-      run: data?.run ?? { state: "idle" },
+      run: liveRun ?? data?.run ?? { state: "idle" },
       label: data?.label,
       outputs: data?.outputs,
     }),
-    [data]
+    [data, liveRun]
   )
 
   // Resolution allocates per call, and this runs for every node on every
@@ -147,7 +154,11 @@ function RequestNodeImpl({ id, data, selected }: NodeProps<RequestNodeType>) {
   const fieldIds = resolved.outputs.map((port) => port.id)
 
   return (
-    <NodeShell selected={selected} runState={resolved.run.state}>
+    <NodeShell
+      selected={selected}
+      runState={resolved.run.state}
+      issue={issue?.message}
+    >
       <NodeHeader
         title={resolved.label}
         description={definition.description}

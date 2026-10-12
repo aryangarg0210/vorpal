@@ -19,6 +19,12 @@ export const NODE_WIDTH = 320
 type NodeShellProps = {
   selected?: boolean
   runState: NodeRunState
+  /**
+   * Why the planner would refuse a run because of this node, if it would.
+   * Shown as a red outline with the reason on hover, so a bad wiring is
+   * visible on the node itself the moment it is made.
+   */
+  issue?: string
   /** Fixed width in px. Nodes are uniform so a canvas of them reads as a grid. */
   width?: number
   className?: string
@@ -28,6 +34,7 @@ type NodeShellProps = {
 function NodeShellImpl({
   selected,
   runState,
+  issue,
   width = NODE_WIDTH,
   className,
   children,
@@ -47,8 +54,12 @@ function NodeShellImpl({
           ? `0 0 0 2px ${spec.color}, 0 0 20px 2px ${spec.color}59`
           : undefined,
       }}
+      title={issue}
       className={cn(
         "relative rounded-xl border border-border bg-card shadow-sm transition-shadow",
+        // A run's glow takes precedence: during a run the state is the news,
+        // and the issue was either fixed or the run would not have started.
+        issue && !glowing && "border-dashed border-destructive",
         // The selection ring is offset outward so it never overlaps the glow,
         // which would make a selected running node look like neither.
         selected &&

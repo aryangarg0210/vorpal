@@ -7,7 +7,6 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
-  ReactFlowProvider,
   type ColorMode,
   type Edge,
   type Node,
@@ -97,10 +96,11 @@ function Canvas({ graph }: WorkflowCanvasProps) {
   // React Flow's default applies and every handle reaches every other. The
   // delete handler is wrapped too, because a Response field's lifetime is its
   // wire's — removing the edge has to remove the port it created.
-  const { isValidConnection, onConnect, onDelete } = useConnectionRules({
-    onConnect: connectInRoom,
-    onDelete: deleteInRoom,
-  })
+  const { isValidConnection, onConnect, onConnectEnd, onDelete } =
+    useConnectionRules({
+      onConnect: connectInRoom,
+      onDelete: deleteInRoom,
+    })
 
   return (
     <ReactFlow
@@ -109,6 +109,7 @@ function Canvas({ graph }: WorkflowCanvasProps) {
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       onConnect={onConnect}
+      onConnectEnd={onConnectEnd}
       isValidConnection={isValidConnection}
       // Without this, deleting a node drops it locally but leaves it in
       // Storage, and it reappears for everyone else.
@@ -138,25 +139,23 @@ export function WorkflowCanvas({ graph }: WorkflowCanvasProps) {
           those need a provider above them. It sits outside `ReactFlowProvider`
           so a toolbar rendered beside the canvas shares the same delay group. */}
       <TooltipProvider delay={300}>
-        {/* Provider is hoisted above the canvas so toolbars and panels rendered
-            as siblings can reach the same store through `useReactFlow`. */}
-        <ReactFlowProvider>
-          {/* Storage has to load before the canvas can render a single node, so
+        {/* `ReactFlowProvider` lives above this, in `WorkflowCanvasProvider`,
+            so the toolbar beside the canvas reaches the same store. */}
+        {/* Storage has to load before the canvas can render a single node, so
             it waits here rather than in `WorkflowRoom` — that keeps the wait
             local to the canvas and lets the toolbar paint immediately.
             `ClientSideSuspense` rather than React's own: the suspense hooks
             below throw when run on the server, and this always renders the
             fallback there. */}
-          <ClientSideSuspense
-            fallback={
-              <div className="grid size-full place-items-center">
-                <Spinner className="size-5 text-muted-foreground" />
-              </div>
-            }
-          >
-            <Canvas graph={graph} />
-          </ClientSideSuspense>
-        </ReactFlowProvider>
+        <ClientSideSuspense
+          fallback={
+            <div className="grid size-full place-items-center">
+              <Spinner className="size-5 text-muted-foreground" />
+            </div>
+          }
+        >
+          <Canvas graph={graph} />
+        </ClientSideSuspense>
       </TooltipProvider>
     </div>
   )

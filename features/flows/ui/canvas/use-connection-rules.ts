@@ -9,6 +9,7 @@ import {
   type IsValidConnection,
   type Node,
   type OnConnect,
+  type OnConnectEnd,
   type OnDelete,
 } from "@xyflow/react"
 
@@ -26,6 +27,8 @@ import {
   type PortTypeId,
   type ResolvedNode,
 } from "@/features/flows/nodes/registries"
+import { toast } from "@/components/ui/toast"
+
 import { resolveInstance } from "./resolve-instance"
 
 /**
@@ -96,6 +99,7 @@ type GraphHandlers = {
 
 type ConnectionRules = GraphHandlers & {
   isValidConnection: IsValidConnection
+  onConnectEnd: OnConnectEnd
 }
 
 export function useConnectionRules(room: GraphHandlers): ConnectionRules {
@@ -286,9 +290,45 @@ export function useConnectionRules(room: GraphHandlers): ConnectionRules {
     [getNode, onDelete, resolve, updateNodeData, updateNodeInternals]
   )
 
+  /**
+   * Says why a drop was refused.
+   *
+   * `isValidConnection` can only grey a handle, which shows *that* a wire is
+   * not allowed but never *why*. A drop released over a handle it refused
+   * gets the rule's own message, so a type mismatch or a cycle is explained
+   * the moment it is attempted.
+   */
+  const handleConnectEnd = useCallback<OnConnectEnd>(
+    (_event, state) => {
+      if (state.isValid !== false || !state.fromHandle || !state.toHandle) {
+        return
+      }
+      // A drag can start from either end; the rule is always source → target.
+      const fromSource = state.fromHandle.type === "source"
+      const source = fromSource ? state.fromHandle : state.toHandle
+      const target = fromSource ? state.toHandle : state.fromHandle
+
+      const verdict = verdictFor({
+        source: source.nodeId,
+        sourceHandle: source.id ?? null,
+        target: target.nodeId,
+        targetHandle: target.id ?? null,
+      })
+      if (verdict.ok) return
+
+      toast.add({
+        title: "Can't connect those",
+        description: verdict.message,
+        type: "error",
+      })
+    },
+    [verdictFor]
+  )
+
   return {
     isValidConnection,
     onConnect: handleConnect,
+    onConnectEnd: handleConnectEnd,
     onDelete: handleDelete,
   }
 }

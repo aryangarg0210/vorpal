@@ -144,6 +144,31 @@ export async function attachTriggerRun(
 }
 
 /**
+ * A live run of one workflow, looked up by its orchestrator's Trigger.dev id.
+ *
+ * Scoped by org and workflow as well as the id, because the id arrives from the
+ * browser: a run belonging to anyone else is simply not found.
+ */
+export async function findLiveRunByTriggerId(input: {
+  triggerRunId: string
+  orgId: string
+  workflowId: string
+}): Promise<{ id: string; createdAt: Date } | undefined> {
+  const [row] = await db
+    .select({ id: workflowRuns.id, createdAt: workflowRuns.createdAt })
+    .from(workflowRuns)
+    .where(
+      and(
+        eq(workflowRuns.triggerRunId, input.triggerRunId),
+        eq(workflowRuns.orgId, input.orgId),
+        eq(workflowRuns.workflowId, input.workflowId),
+        isLive
+      )
+    )
+  return row
+}
+
+/**
  * Statuses a run can still leave. Every lifecycle write is guarded by one of
  * these, so the orchestrator, its `onFailure` hook and the stale-run sweep can
  * race without a late writer overwriting an outcome another already recorded.

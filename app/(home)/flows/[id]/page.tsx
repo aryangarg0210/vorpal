@@ -1,14 +1,17 @@
 import { notFound } from "next/navigation"
 import { auth } from "@clerk/nextjs/server"
 import type { Metadata } from "next"
-import { Play } from "lucide-react"
-
-import { Button } from "@/components/ui/button"
 import { getOrCreateWorkflowRoom } from "@/lib/liveblocks/rooms"
+import { createRunsToken } from "@/features/flows/execution/run-service"
+import { WorkflowValidationProvider } from "@/features/flows/execution/ui/graph-validation"
+import { WorkflowRunButton } from "@/features/flows/execution/ui/run-button"
+import { WorkflowValidationStatus } from "@/features/flows/execution/ui/validation-status"
+import { WorkflowRunsProvider } from "@/features/flows/execution/ui/run-provider"
 import { WorkflowError } from "@/features/flows/lib/errors"
 import { getActiveOrgId, getWorkflowById } from "@/features/flows/lib/queries"
 import { WorkflowAvatarStack } from "@/features/flows/ui/canvas/workflow-avatar-stack"
 import { WorkflowCanvas } from "@/features/flows/ui/canvas/workflow-canvas"
+import { WorkflowCanvasProvider } from "@/features/flows/ui/canvas/workflow-canvas-provider"
 import { WorkflowRoom } from "@/features/flows/ui/canvas/workflow-room"
 import { WorkflowOverview } from "@/features/flows/ui/components/workflow-overview"
 import {
@@ -71,7 +74,13 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
   // auth the room's own permissions decide who gets in, and a room that does
   // not exist admits nobody. Creating it here — rather than at workflow-create
   // time — also covers workflows that predate Liveblocks.
-  const roomId = await getOrCreateWorkflowRoom(workflow.id, orgId)
+  // Both prepared before render and independent of each other. The token is
+  // read-only and scoped to this workflow's runs; the canvas holds one
+  // subscription on it for as long as it is open.
+  const [roomId, runsToken] = await Promise.all([
+    getOrCreateWorkflowRoom(workflow.id, orgId),
+    createRunsToken(workflow.id),
+  ])
 
   // The stored `graph` is handed down as a seed only. Once the room's storage
   // has been written to, Liveblocks is the source of truth for the canvas and
@@ -81,24 +90,30 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
   // the avatar stack can only read presence from up here.
   return (
     <WorkflowRoom roomId={roomId}>
-      <RightSidebarProvider>
-        <RightSidebarInset
-          // Presence sits outside the toolbar's box — it says who is here, it
-          // is not something to click.
-          toolbarLeading={<WorkflowAvatarStack />}
-          toolbar={
-            <Button size="sm">
-              <Play data-icon="inline-start" />
-              Run
-            </Button>
-          }
-        >
-          <WorkflowCanvas graph={workflow.graph} />
-        </RightSidebarInset>
-        <RightSidebar>
-          <WorkflowOverview />
-        </RightSidebar>
-      </RightSidebarProvider>
+      <WorkflowRunsProvider workflowId={workflow.id} accessToken={runsToken}>
+        <WorkflowCanvasProvider>
+          <WorkflowValidationProvider>
+            <RightSidebarProvider>
+              <RightSidebarInset
+                // Presence sits outside the toolbar's box — it says who is
+                // here, it is not something to click.
+                toolbarLeading={<WorkflowAvatarStack />}
+                toolbar={
+                  <>
+                    <WorkflowValidationStatus />
+                    <WorkflowRunButton />
+                  </>
+                }
+              >
+                <WorkflowCanvas graph={workflow.graph} />
+              </RightSidebarInset>
+              <RightSidebar>
+                <WorkflowOverview />
+              </RightSidebar>
+            </RightSidebarProvider>
+          </WorkflowValidationProvider>
+        </WorkflowCanvasProvider>
+      </WorkflowRunsProvider>
     </WorkflowRoom>
   )
 }
