@@ -6,6 +6,8 @@ import { WorkflowError } from "../lib/errors"
 import { assertWorkflowOwned } from "../lib/service"
 import type { ActionResult } from "../lib/types"
 import type { PortValue } from "../nodes/registries"
+import { getRunTrace, listRunHistory } from "./history/service"
+import type { RunHistoryPage, RunTrace } from "./history/types"
 import {
   cancelWorkflowRun,
   createRunsToken,
@@ -99,6 +101,39 @@ export async function refreshRunsTokenAction(
     const { orgId } = await requireActor()
     await assertWorkflowOwned(workflowId, orgId)
     return { ok: true, data: await createRunsToken(workflowId) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+/**
+ * One page of the workflow's run history, newest first.
+ *
+ * Read from Postgres rather than Trigger.dev: the realtime subscription only
+ * reaches back a day, and the trace tables keep every run.
+ */
+export async function listRunHistoryAction(args: {
+  workflowId: string
+  cursor?: string | null
+}): Promise<ActionResult<RunHistoryPage>> {
+  try {
+    const { orgId } = await requireActor()
+    await assertWorkflowOwned(args.workflowId, orgId)
+    return { ok: true, data: await listRunHistory({ orgId, ...args }) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+/** Everything one run did: the run, and each node's inputs, outputs and errors. */
+export async function getRunTraceAction(args: {
+  workflowId: string
+  runId: string
+}): Promise<ActionResult<RunTrace>> {
+  try {
+    const { orgId } = await requireActor()
+    await assertWorkflowOwned(args.workflowId, orgId)
+    return { ok: true, data: await getRunTrace({ orgId, ...args }) }
   } catch (error) {
     return failure(error)
   }
