@@ -11,7 +11,11 @@ import {
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks"
 
 import { refreshRunsTokenAction } from "@/features/flows/execution/actions"
-import { workflowSubscriptionTag } from "@/features/flows/execution/tags"
+import type { RunStatus } from "@/features/flows/execution/history/types"
+import {
+  TAG_PREFIX,
+  workflowSubscriptionTag,
+} from "@/features/flows/execution/tags"
 import type { NodeRunState } from "@/features/flows/nodes/registries"
 import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
 
@@ -29,7 +33,7 @@ import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
  * shared document would make a CRDT mutation out of each one.
  */
 
-type WorkflowRun = ReturnType<
+export type WorkflowRun = ReturnType<
   typeof useRealtimeRunsWithTag<typeof workflowRunTask>
 >["runs"][number]
 
@@ -163,7 +167,7 @@ function isLive(run: WorkflowRun): boolean {
  * back to the metadata the task publishes as it goes — an in-flight or failed
  * run only ever has the latter, because a thrown run returns no output at all.
  */
-function stepsOf(run: WorkflowRun): RunStep[] {
+export function stepsOf(run: WorkflowRun): RunStep[] {
   const live = run.metadata?.steps as RunStep[] | undefined
   return run.output?.steps ?? live ?? []
 }
@@ -255,27 +259,78 @@ export function useRunsControl(): {
   return { workflowId, replaceToken }
 }
 
-/** Every run, newest first, for a history panel. */
-export function useRunHistory(): {
-  id: string
-  status: WorkflowRun["status"]
-  createdAt: Date
-  isLive: boolean
-  steps: RunStep[]
-}[] {
-  const { runs } = useRuns()
+/**
+ * Our `workflow_runs.id` for a realtime run, read from its `run:` tag.
+ *
+ * The two ids name the same run from different sides — Trigger's is what the
+ * socket delivers, ours is what the trace tables are keyed by — and the tag is
+ * the join. The payload carries it too, but the subscription skips payloads.
+ */
+export function dbRunIdOf(run: WorkflowRun): string | undefined {
+  const prefix = `${TAG_PREFIX.run}:`
+  return run.tags.find((tag) => tag.startsWith(prefix))?.slice(prefix.length)
+}
 
+/**
+ * A realtime run's status in the same vocabulary as `workflow_runs.status`, so
+ * one badge renders both. `COMPLETED` is not automatically a success: a graph
+ * that fails returns `{ ok: false }` rather than throwing.
+ */
+export function realtimeRunStatus(run: WorkflowRun): RunStatus {
+  switch (run.status) {
+    case "COMPLETED":
+      return run.output?.ok === false ? "failed" : "succeeded"
+    case "CANCELED":
+      return "canceled"
+    case "PENDING_VERSION":
+    case "QUEUED":
+    case "DEQUEUED":
+    case "DELAYED":
+    case "WAITING":
+      return run.startedAt ? "running" : "queued"
+    default:
+      return isFinishedStatus(run.status) ? "failed" : "running"
+  }
+}
+
+/** The realtime view of one stored run, while it is inside the socket's window. */
+export function useRealtimeRunFor(
+  dbRunId: string | undefined
+): WorkflowRun | undefined {
+  const { runs } = useRuns()
   return useMemo(
     () =>
-      [...runs]
-        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-        .map((run) => ({
-          id: run.id,
-          status: run.status,
-          createdAt: run.createdAt,
-          isLive: isLive(run),
-          steps: stepsOf(run),
-        })),
+      dbRunId ? runs.find((run) => dbRunIdOf(run) === dbRunId) : undefined,
+    [runs, dbRunId]
+  )
+}
+
+/**
+ * Changes whenever a run starts, moves status, or finishes — and only then.
+ * Metadata ticks (a node finishing) leave it alone, so a stored list keyed on
+ * it refetches once per run transition rather than once per node.
+ */
+export function useRunsVersion(): string {
+  const { runs } = useRuns()
+  return useMemo(
+    () =>
+      runs
+        .map((run) => `${run.id}:${realtimeRunStatus(run)}`)
+        .sort()
+        .join("|"),
+    [runs]
+  )
+}
+
+/**
+ * The runs inside the subscription's window, newest first. Stored history past
+ * that window comes from `listRunHistoryAction`, not from here.
+ */
+export function useRecentRuns(): WorkflowRun[] {
+  const { runs } = useRuns()
+  return useMemo(
+    () =>
+      [...runs].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
     [runs]
   )
 }

@@ -100,36 +100,38 @@ export async function findWorkflowRun(params: {
  * which is also the tenant check: there is no path to these rows that skips it.
  */
 export async function listRunNodeExecutions(runId: string, since: Date) {
-  return db
-    .select({
-      id: workflowNodeRuns.id,
-      nodeId: workflowNodeRuns.nodeId,
-      nodeType: workflowNodeRuns.nodeType,
-      level: workflowNodeRuns.level,
-      state: workflowNodeRuns.state,
-      itemIndex: workflowNodeRuns.itemIndex,
-      itemCount: workflowNodeRuns.itemCount,
-      attempt: workflowNodeRuns.attempt,
-      inputs: workflowNodeRuns.inputs,
-      outputs: workflowNodeRuns.outputs,
-      error: workflowNodeRuns.error,
-      costUsdMicros: workflowNodeRuns.costUsdMicros,
-      durationMs: workflowNodeRuns.durationMs,
-      startedAt: workflowNodeRuns.startedAt,
-      finishedAt: workflowNodeRuns.finishedAt,
-      triggerRunId: workflowNodeRuns.triggerRunId,
-    })
-    .from(workflowNodeRuns)
-    .where(
-      and(
-        eq(workflowNodeRuns.runId, runId),
-        gte(workflowNodeRuns.createdAt, since)
+  return (
+    db
+      .select({
+        id: workflowNodeRuns.id,
+        nodeId: workflowNodeRuns.nodeId,
+        nodeType: workflowNodeRuns.nodeType,
+        level: workflowNodeRuns.level,
+        state: workflowNodeRuns.state,
+        itemIndex: workflowNodeRuns.itemIndex,
+        itemCount: workflowNodeRuns.itemCount,
+        attempt: workflowNodeRuns.attempt,
+        inputs: workflowNodeRuns.inputs,
+        outputs: workflowNodeRuns.outputs,
+        error: workflowNodeRuns.error,
+        costUsdMicros: workflowNodeRuns.costUsdMicros,
+        durationMs: workflowNodeRuns.durationMs,
+        startedAt: workflowNodeRuns.startedAt,
+        finishedAt: workflowNodeRuns.finishedAt,
+        triggerRunId: workflowNodeRuns.triggerRunId,
+      })
+      .from(workflowNodeRuns)
+      .where(
+        and(
+          eq(workflowNodeRuns.runId, runId),
+          gte(workflowNodeRuns.createdAt, since)
+        )
       )
-    )
-    // Matches `workflow_node_runs_run_level_idx`, then items in fan-out order.
-    .orderBy(
-      asc(workflowNodeRuns.level),
-      asc(workflowNodeRuns.nodeId),
-      sql`${workflowNodeRuns.itemIndex} asc nulls first`
-    )
+      // Matches `workflow_node_runs_run_level_idx`, then items in fan-out order.
+      .orderBy(
+        asc(workflowNodeRuns.level),
+        asc(workflowNodeRuns.nodeId),
+        sql`${workflowNodeRuns.itemIndex} asc nulls first`
+      )
+  )
 }

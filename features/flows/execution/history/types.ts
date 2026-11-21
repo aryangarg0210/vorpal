@@ -71,6 +71,11 @@ export type RunTraceStep = {
   /** Registry icon key, or undefined for a node type no longer installed. */
   icon?: string
   level: number
+  /**
+   * Port id → label as the node had them when it ran. Values are stored by
+   * port id (`field_1`), which means nothing to a person reading the trace.
+   */
+  portLabels: Record<string, string>
   executions: NodeExecution[]
 }
 

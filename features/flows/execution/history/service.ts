@@ -117,6 +117,12 @@ function buildSteps(
         label: node.resolved.label,
         icon: node.resolved.icon,
         level: node.level,
+        portLabels: Object.fromEntries(
+          [...node.resolved.inputs, ...node.resolved.outputs].map((port) => [
+            port.id,
+            port.label,
+          ])
+        ),
         executions: [],
       })
     }
@@ -134,6 +140,11 @@ function buildSteps(
         label: definition?.label ?? nodeType,
         icon: definition?.icon,
         level,
+        portLabels: Object.fromEntries(
+          [...(definition?.inputs ?? []), ...(definition?.outputs ?? [])].map(
+            (port) => [port.id, port.label]
+          )
+        ),
         executions: [],
       }
       steps.set(nodeId, step)
@@ -170,7 +181,8 @@ async function actorsFor(
     const infos = await resolveOrgUsers(orgId, userIds)
     const actors = new Map<string, RunActor>()
     infos.forEach((info, index) => {
-      if (info) actors.set(userIds[index], { name: info.name, avatar: info.avatar })
+      if (info)
+        actors.set(userIds[index], { name: info.name, avatar: info.avatar })
     })
     return actors
   } catch (error) {
