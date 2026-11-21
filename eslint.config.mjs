@@ -16,6 +16,10 @@ const eslintConfig = defineConfig([
     // application code and follow their authors' lint rules, not ours.
     ".agents/**",
     ".claude/**",
+    // Third-party repos cloned for reference only (gitignored).
+    "ref/**",
+    // Bundles `trigger.dev dev` writes locally (gitignored).
+    ".trigger/**",
   ]),
 ]);
 

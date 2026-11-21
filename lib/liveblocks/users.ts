@@ -55,21 +55,31 @@ function toUserInfo(
  * canvas, and Clerk's Backend API is rate limited per instance. A renamed
  * user's cursor label catching up within minutes is an acceptable trade.
  */
-export const getLiveblocksUserInfo = unstable_cache(
-  async (userId: string): Promise<LiveblocksUserInfo> => {
-    const clerk = await clerkClient()
-    const user = await clerk.users.getUser(userId)
+export async function getLiveblocksUserInfo(
+  userId: string
+): Promise<LiveblocksUserInfo> {
+  // Resolved here, outside the cache scope: `clerkClient()` reads request
+  // headers for the keys the middleware forwarded, and Clerk throws a
+  // `ClerkUseCacheError` when that happens inside `unstable_cache`. The cached
+  // function closes over the client instead; the id in the key keeps entries
+  // per user.
+  const clerk = await clerkClient()
 
-    return toUserInfo(userId, {
-      firstName: user.firstName,
-      lastName: user.lastName,
-      imageUrl: user.imageUrl,
-      identifier: user.primaryEmailAddress?.emailAddress,
-    })
-  },
-  ["liveblocks-user-info"],
-  { revalidate: 600 }
-)
+  return unstable_cache(
+    async (): Promise<LiveblocksUserInfo> => {
+      const user = await clerk.users.getUser(userId)
+
+      return toUserInfo(userId, {
+        firstName: user.firstName,
+        lastName: user.lastName,
+        imageUrl: user.imageUrl,
+        identifier: user.primaryEmailAddress?.emailAddress,
+      })
+    },
+    ["liveblocks-user-info", userId],
+    { revalidate: 600 }
+  )()
+}
 
 /**
  * Every member of an org as user info, keyed by user id.
@@ -78,27 +88,35 @@ export const getLiveblocksUserInfo = unstable_cache(
  * and without this each call re-lists up to 500 memberships from Clerk. Entries
  * rather than a Map, because the cache stores JSON.
  */
-const getOrgUserInfo = unstable_cache(
-  async (orgId: string): Promise<[string, LiveblocksUserInfo][]> => {
-    const clerk = await clerkClient()
-    const memberships = await clerk.organizations.getOrganizationMembershipList(
-      { organizationId: orgId, limit: 500 }
-    )
+async function getOrgUserInfo(
+  orgId: string
+): Promise<[string, LiveblocksUserInfo][]> {
+  // Outside the cache scope for the same reason as `getLiveblocksUserInfo`.
+  const clerk = await clerkClient()
 
-    const entries: [string, LiveblocksUserInfo][] = []
-    for (const membership of memberships.data) {
-      const publicUserData = membership.publicUserData
-      if (!publicUserData?.userId) continue
-      entries.push([
-        publicUserData.userId,
-        toUserInfo(publicUserData.userId, publicUserData),
-      ])
-    }
-    return entries
-  },
-  ["liveblocks-org-users"],
-  { revalidate: 300 }
-)
+  return unstable_cache(
+    async (): Promise<[string, LiveblocksUserInfo][]> => {
+      const memberships =
+        await clerk.organizations.getOrganizationMembershipList({
+          organizationId: orgId,
+          limit: 500,
+        })
+
+      const entries: [string, LiveblocksUserInfo][] = []
+      for (const membership of memberships.data) {
+        const publicUserData = membership.publicUserData
+        if (!publicUserData?.userId) continue
+        entries.push([
+          publicUserData.userId,
+          toUserInfo(publicUserData.userId, publicUserData),
+        ])
+      }
+      return entries
+    },
+    ["liveblocks-org-users", orgId],
+    { revalidate: 300 }
+  )()
+}
 
 /**
  * Resolves a batch of user ids for `resolveUsers`, scoped to one org.

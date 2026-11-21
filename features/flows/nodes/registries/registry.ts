@@ -80,14 +80,20 @@ export class NodeRegistry {
 
   register(definition: NodeDefinition): this {
     const existing = this.definitions.get(definition.type)
-    if (existing && existing !== definition) {
+    if (
+      existing &&
+      existing !== definition &&
+      process.env.NODE_ENV === "production"
+    ) {
       // Two *different* definitions claiming one type is a duplicated file or a
       // copy-paste that lost its rename. Silently keeping one would mean a node
       // whose behaviour depends on module import order.
       //
-      // Re-registering the identical frozen object is a deliberate no-op: Next
-      // re-evaluates modules on HMR, and a definition file that throws on its
-      // second import would break every hot reload in the editor.
+      // Outside production the newer definition replaces the older instead.
+      // Editing a definition file makes HMR re-run it against a registry that
+      // survived the reload, so the edited file arrives as a new object under
+      // the same type — and throwing there broke the editor on every save.
+      // Re-registering the identical object was already a no-op.
       throw new NodeRegistryError(
         `Node type "${definition.type}" is already registered.`
       )

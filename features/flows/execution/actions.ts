@@ -7,6 +7,7 @@ import { assertWorkflowOwned } from "../lib/service"
 import type { ActionResult } from "../lib/types"
 import type { PortValue } from "../nodes/registries"
 import {
+  cancelWorkflowRun,
   createRunsToken,
   startWorkflowRun,
   type StartRunResult,
@@ -98,6 +99,21 @@ export async function refreshRunsTokenAction(
     const { orgId } = await requireActor()
     await assertWorkflowOwned(workflowId, orgId)
     return { ok: true, data: await createRunsToken(workflowId) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+/** Stops a run in flight. The run id is checked against the session's org. */
+export async function cancelWorkflowRunAction(args: {
+  workflowId: string
+  triggerRunId: string
+}): Promise<ActionResult> {
+  try {
+    const { orgId } = await requireActor()
+    await assertWorkflowOwned(args.workflowId, orgId)
+    await cancelWorkflowRun({ orgId, ...args })
+    return { ok: true, data: undefined }
   } catch (error) {
     return failure(error)
   }

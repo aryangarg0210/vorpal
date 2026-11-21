@@ -84,12 +84,12 @@ export function WorkflowRoom({ roomId, children }: WorkflowRoomProps) {
       // Warns before a tab closes with edits the server has not confirmed.
       preventUnsavedChanges
     >
-      <RoomConnectionListener />
       {/* A person joins with no pointer on the canvas until they move it, so
           this is the honest starting value rather than a placeholder. Storage
           needs no counterpart: `useLiveblocksFlow` creates the `flow` object
           itself when the room is first written to. */}
       <RoomProvider id={roomId} initialPresence={{ cursor: null }}>
+        <RoomConnectionListener />
         {children}
       </RoomProvider>
     </LiveblocksProvider>

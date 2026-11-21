@@ -4,6 +4,8 @@ import { memo, useMemo } from "react"
 import type { Node, NodeProps } from "@xyflow/react"
 
 import { cn } from "@/lib/utils"
+import { useNodeIssue } from "@/features/flows/execution/ui/graph-validation"
+import { useNodeRunView } from "@/features/flows/execution/ui/run-provider"
 import { RESPONSE_NODE_TYPE } from "../../definitions/response"
 import {
   colorOf,
@@ -35,8 +37,13 @@ import { PortHandle } from "../port-handle"
 
 export type ResponseNodeType = Node<NodeInstanceData, typeof RESPONSE_NODE_TYPE>
 
-function ResponseNodeImpl({ data, selected }: NodeProps<ResponseNodeType>) {
+function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
   const definition = nodeRegistry.get(data?.type ?? RESPONSE_NODE_TYPE)
+
+  // The latest run's state for this node, from the realtime subscription. It
+  // takes precedence over `data.run`, which is local-only and never written.
+  const liveRun = useNodeRunView(id)
+  const issue = useNodeIssue(id)
 
   /**
    * The stored graph is an unvalidated jsonb blob, so a node saved before a
@@ -49,11 +56,11 @@ function ResponseNodeImpl({ data, selected }: NodeProps<ResponseNodeType>) {
       schemaVersion: data?.schemaVersion ?? 1,
       values: data?.values ?? {},
       dynamicPorts: data?.dynamicPorts ?? [],
-      run: data?.run ?? { state: "idle" },
+      run: liveRun ?? data?.run ?? { state: "idle" },
       outputs: data?.outputs,
       label: data?.label,
     }),
-    [data]
+    [data, liveRun]
   )
 
   const resolved = useMemo(
@@ -79,7 +86,11 @@ function ResponseNodeImpl({ data, selected }: NodeProps<ResponseNodeType>) {
   const slot = resolved.inputs.find((port) => isOpenSlot(port.id))
 
   return (
-    <NodeShell selected={selected} runState={resolved.run.state}>
+    <NodeShell
+      selected={selected}
+      runState={resolved.run.state}
+      issue={issue?.message}
+    >
       <NodeHeader title={resolved.label} description={definition.description} />
 
       {fields.length > 0 ? (

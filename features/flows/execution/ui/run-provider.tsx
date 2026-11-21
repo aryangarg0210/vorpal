@@ -1,8 +1,16 @@
 "use client"
 
-import { createContext, useContext, useMemo } from "react"
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react"
 import { useRealtimeRunsWithTag } from "@trigger.dev/react-hooks"
 
+import { refreshRunsTokenAction } from "@/features/flows/execution/actions"
 import { workflowSubscriptionTag } from "@/features/flows/execution/tags"
 import type { NodeRunState } from "@/features/flows/nodes/registries"
 import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
@@ -26,7 +34,12 @@ type WorkflowRun = ReturnType<
 >["runs"][number]
 
 type RunsContextValue = {
+  workflowId: string
   runs: WorkflowRun[]
+  /** Per-node state of the latest run, computed once for every node to read. */
+  nodeStates: ReadonlyMap<string, NodeRunView>
+  /** Swaps in a fresher token, e.g. the one a successful Run hands back. */
+  replaceToken: (token: string) => void
   error?: Error
 }
 
@@ -36,11 +49,18 @@ const WORKFLOW_RUN_TASK_ID = "workflow.run"
 /** How far back the subscription reaches when a canvas opens. */
 const RUN_WINDOW = "1d"
 
+/**
+ * How often the subscription token is renewed. Tokens are minted for an hour
+ * (`SUBSCRIPTION_TTL`), so a canvas left open renews well before expiry rather
+ * than dropping its subscription mid-run.
+ */
+const TOKEN_REFRESH_MS = 45 * 60 * 1000
+
 const RunsContext = createContext<RunsContextValue | null>(null)
 
 export function WorkflowRunsProvider({
   workflowId,
-  accessToken,
+  accessToken: initialToken,
   children,
 }: {
   workflowId: string
@@ -48,6 +68,16 @@ export function WorkflowRunsProvider({
   accessToken: string
   children: React.ReactNode
 }) {
+  const [accessToken, setAccessToken] = useState(initialToken)
+
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      const result = await refreshRunsTokenAction(workflowId)
+      if (result.ok) setAccessToken(result.data)
+    }, TOKEN_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [workflowId])
+
   const { runs, error } = useRealtimeRunsWithTag<typeof workflowRunTask>(
     workflowSubscriptionTag(workflowId),
     {
@@ -69,9 +99,24 @@ export function WorkflowRunsProvider({
     [runs]
   )
 
+  // Built here, once per update, rather than in each node: every node on the
+  // canvas reads it, and a per-node build would repeat the same walk N times.
+  const nodeStates = useMemo(
+    () => nodeStatesOf(latestOf(orchestratorRuns)),
+    [orchestratorRuns]
+  )
+
+  const replaceToken = useCallback((token: string) => setAccessToken(token), [])
+
   const value = useMemo<RunsContextValue>(
-    () => ({ runs: orchestratorRuns, error }),
-    [orchestratorRuns, error]
+    () => ({
+      workflowId,
+      runs: orchestratorRuns,
+      nodeStates,
+      replaceToken,
+      error,
+    }),
+    [workflowId, orchestratorRuns, nodeStates, replaceToken, error]
   )
 
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>
@@ -85,9 +130,30 @@ function useRuns(): RunsContextValue {
   return context
 }
 
-/** A run is still producing steps while it is queued or executing. */
+/**
+ * Statuses a run cannot leave. Everything else is live — including the ones
+ * that look idle: an orchestrator waiting on a batch of node runs is
+ * checkpointed and reports `WAITING` or `FROZEN` for most of its life, and
+ * `REATTEMPTING` or `DELAYED` will still go on to produce steps.
+ */
+const FINISHED_STATUSES: ReadonlySet<string> = new Set([
+  "COMPLETED",
+  "CANCELED",
+  "FAILED",
+  "CRASHED",
+  "INTERRUPTED",
+  "SYSTEM_FAILURE",
+  "EXPIRED",
+  "TIMED_OUT",
+])
+
+export function isFinishedStatus(status: string): boolean {
+  return FINISHED_STATUSES.has(status)
+}
+
+/** A run is still producing steps until it reaches a finished status. */
 function isLive(run: WorkflowRun): boolean {
-  return run.status === "QUEUED" || run.status === "EXECUTING"
+  return !isFinishedStatus(run.status)
 }
 
 /**
@@ -102,18 +168,18 @@ function stepsOf(run: WorkflowRun): RunStep[] {
   return run.output?.steps ?? live ?? []
 }
 
+function latestOf(runs: readonly WorkflowRun[]): WorkflowRun | undefined {
+  return runs.reduce<WorkflowRun | undefined>(
+    (newest, run) =>
+      !newest || run.createdAt > newest.createdAt ? run : newest,
+    undefined
+  )
+}
+
 /** The most recent run, live or not. */
 export function useLatestRun(): WorkflowRun | undefined {
   const { runs } = useRuns()
-  return useMemo(
-    () =>
-      runs.reduce<WorkflowRun | undefined>(
-        (newest, run) =>
-          !newest || run.createdAt > newest.createdAt ? run : newest,
-        undefined
-      ),
-    [runs]
-  )
+  return useMemo(() => latestOf(runs), [runs])
 }
 
 /** The run currently in flight, if any. A Stop button reads this. */
@@ -130,40 +196,63 @@ export type NodeRunView = {
 }
 
 /**
- * Per-node run state for the latest run, keyed by node id.
+ * Per-node run state for one run, keyed by node id.
  *
- * This is what the canvas paints from. It is returned as a Map rather than
- * spliced into each node's stored `data.run`, so run state never becomes part of
- * the document: a node renders its glow by looking itself up here, and the graph
+ * This is what the canvas paints from. It is a Map rather than state spliced
+ * into each node's stored `data.run`, so run state never becomes part of the
+ * document: a node renders its glow by looking itself up here, and the graph
  * on disk stays exactly what the user drew.
  */
+function nodeStatesOf(
+  latest: WorkflowRun | undefined
+): ReadonlyMap<string, NodeRunView> {
+  const states = new Map<string, NodeRunView>()
+  if (!latest) return states
+
+  for (const step of stepsOf(latest)) {
+    // Live fan-out progress arrives on its own metadata key, not inside
+    // `steps`: each child increments `progress:<nodeId>` on the parent as it
+    // finishes, which the orchestrator never sees — it is blocked on the
+    // batch. The step carries the total, the counter carries the count.
+    const completed = latest.metadata?.[`progress:${step.nodeId}`]
+    const progress =
+      step.progress && typeof completed === "number"
+        ? { completed, total: step.progress.total }
+        : step.progress
+
+    states.set(step.nodeId, {
+      state: step.state,
+      error: step.error,
+      durationMs: step.durationMs,
+      progress,
+    })
+  }
+  return states
+}
+
+/** Per-node run state for the latest run. */
 export function useNodeRunStates(): ReadonlyMap<string, NodeRunView> {
-  const latest = useLatestRun()
+  return useRuns().nodeStates
+}
 
-  return useMemo(() => {
-    const states = new Map<string, NodeRunView>()
-    if (!latest) return states
+/**
+ * One node's state in the latest run, or `undefined` when it has none.
+ *
+ * Safe outside the provider, where it also returns `undefined`: node
+ * components render wherever a graph is drawn, and only a workflow's own
+ * canvas has runs to show.
+ */
+export function useNodeRunView(nodeId: string): NodeRunView | undefined {
+  return useContext(RunsContext)?.nodeStates.get(nodeId)
+}
 
-    for (const step of stepsOf(latest)) {
-      // Live fan-out progress arrives on its own metadata key, not inside
-      // `steps`: each child increments `progress:<nodeId>` on the parent as it
-      // finishes, which the orchestrator never sees — it is blocked on the
-      // batch. The step carries the total, the counter carries the count.
-      const completed = latest.metadata?.[`progress:${step.nodeId}`]
-      const progress =
-        step.progress && typeof completed === "number"
-          ? { completed, total: step.progress.total }
-          : step.progress
-
-      states.set(step.nodeId, {
-        state: step.state,
-        error: step.error,
-        durationMs: step.durationMs,
-        progress,
-      })
-    }
-    return states
-  }, [latest])
+/** The workflow these runs belong to, and a way to adopt a fresher token. */
+export function useRunsControl(): {
+  workflowId: string
+  replaceToken: (token: string) => void
+} {
+  const { workflowId, replaceToken } = useRuns()
+  return { workflowId, replaceToken }
 }
 
 /** Every run, newest first, for a history panel. */
