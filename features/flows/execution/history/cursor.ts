@@ -25,7 +25,9 @@ export function encodeRunCursor(cursor: RunCursor): string {
  * A cursor comes back from the browser, so a malformed one is ordinary traffic:
  * it reads as "first page", not as an error.
  */
-export function decodeRunCursor(raw: string | null | undefined): RunCursor | null {
+export function decodeRunCursor(
+  raw: string | null | undefined
+): RunCursor | null {
   if (!raw) return null
 
   try {
