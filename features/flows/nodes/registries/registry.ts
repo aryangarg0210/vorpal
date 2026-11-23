@@ -76,6 +76,7 @@ export class NodeRegistry {
    * user, on every render.
    */
   private paletteCache: readonly PaletteSectionView[] | null = null
+  private fullPaletteCache: readonly PaletteSectionView[] | null = null
   private searchCache: readonly SearchRecord[] | null = null
 
   register(definition: NodeDefinition): this {
@@ -145,9 +146,19 @@ export class NodeRegistry {
     })
   }
 
-  /** The add-node menu, sections and groups in curated order. */
-  palette(): readonly PaletteSectionView[] {
-    if (!this.paletteCache) this.paletteCache = this.buildPalette()
+  /**
+   * The add-node menu, sections and groups in curated order. With
+   * `includeEmptyGroups`, curated groups nothing is registered under yet are
+   * listed too.
+   */
+  palette(
+    options: { includeEmptyGroups?: boolean } = {}
+  ): readonly PaletteSectionView[] {
+    if (options.includeEmptyGroups) {
+      this.fullPaletteCache ??= this.buildPalette(true)
+      return this.fullPaletteCache
+    }
+    this.paletteCache ??= this.buildPalette(false)
     return this.paletteCache
   }
 
@@ -180,10 +191,13 @@ export class NodeRegistry {
 
   private invalidate(): void {
     this.paletteCache = null
+    this.fullPaletteCache = null
     this.searchCache = null
   }
 
-  private buildPalette(): readonly PaletteSectionView[] {
+  private buildPalette(
+    includeEmptyGroups: boolean
+  ): readonly PaletteSectionView[] {
     const byGroup = new Map<string, PaletteEntry[]>()
 
     for (const definition of this.list()) {
@@ -206,6 +220,11 @@ export class NodeRegistry {
         order: Number.MAX_SAFE_INTEGER,
       }
       groupViews.push({ group, entries })
+    }
+    if (includeEmptyGroups) {
+      for (const group of PALETTE_GROUPS) {
+        if (!byGroup.has(group.id)) groupViews.push({ group, entries: [] })
+      }
     }
 
     return PALETTE_SECTIONS.map((section) => ({

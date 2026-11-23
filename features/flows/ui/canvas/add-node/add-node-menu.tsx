@@ -17,16 +17,12 @@ import {
   findPaletteGroup,
   nodeRegistry,
   paletteEntriesFor,
-  PALETTE_GROUPS,
-  PALETTE_SECTIONS,
   type PaletteEntry,
-  type PaletteGroup,
-  type PaletteSection,
+  type PaletteGroupView,
 } from "@/features/flows/nodes/registries"
 import { useRecentNodes, type RecentNode } from "./recent-nodes"
 
-type MenuGroup = { group: PaletteGroup; entries: readonly PaletteEntry[] }
-type MenuSection = { section: PaletteSection; groups: readonly MenuGroup[] }
+type MenuGroup = PaletteGroupView
 
 const ITEM_ATTR = "data-add-node-item"
 
@@ -46,7 +42,7 @@ export function AddNodeMenu({ onPick, onClose, inputRef }: AddNodeMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const [sections] = useState(buildSections)
+  const sections = nodeRegistry.palette({ includeEmptyGroups: true })
   const recent = useRecentEntries()
 
   const trimmed = query.trim()
@@ -401,33 +397,6 @@ function SearchResults({
       ))}
     </div>
   )
-}
-
-function buildSections(): readonly MenuSection[] {
-  const registered = new Map(
-    nodeRegistry
-      .palette()
-      .flatMap((section) => section.groups)
-      .map((view) => [view.group.id, view])
-  )
-
-  const groups: MenuGroup[] = PALETTE_GROUPS.map((group) => ({
-    group,
-    entries: registered.get(group.id)?.entries ?? [],
-  }))
-  for (const [id, view] of registered) {
-    if (!findPaletteGroup(id)) groups.push(view)
-  }
-
-  return [...PALETTE_SECTIONS]
-    .sort((a, b) => a.order - b.order)
-    .map((section) => ({
-      section,
-      groups: groups
-        .filter((view) => view.group.section === section.id)
-        .sort((a, b) => a.group.order - b.group.order),
-    }))
-    .filter((view) => view.groups.length > 0)
 }
 
 function useRecentEntries(): readonly PaletteEntry[] {
