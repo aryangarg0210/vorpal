@@ -7,9 +7,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react"
-import { CircleAlert, MoreHorizontal, Play, RotateCcw } from "lucide-react"
-
-import { cn } from "@/lib/utils"
+import { CircleAlert, Lock } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import type {
@@ -17,6 +15,7 @@ import type {
   NodeValueSource,
 } from "@/features/flows/execution/node-values"
 import { useNodeIssue } from "@/features/flows/execution/ui/graph-validation"
+import { NodeRunControls } from "@/features/flows/execution/ui/node-run-controls"
 import {
   useNodeRunValues,
   useNodeRunView,
@@ -28,7 +27,6 @@ import {
 import { LLM_CHAT_NODE_TYPE } from "../../definitions/llm-chat"
 import { REQUEST_NODE_TYPE } from "../../definitions/request"
 import {
-  isRunning,
   nodeRegistry,
   type ControlDescriptor,
   resolveNode,
@@ -41,6 +39,7 @@ import {
 } from "../../registries"
 import { NodeGroup } from "../node-group"
 import { NodeHeader } from "../node-header"
+import { NodeMenu } from "../node-menu"
 import { NodeShell } from "../node-shell"
 import { PortRow } from "../port-row"
 import { useLlmNode } from "./use-llm-node"
@@ -62,7 +61,13 @@ import { useLlmNode } from "./use-llm-node"
 
 export type LlmNodeType = Node<NodeInstanceData, typeof LLM_CHAT_NODE_TYPE>
 
-function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
+function LlmNodeImpl({
+  id,
+  data,
+  selected,
+  draggable,
+}: NodeProps<LlmNodeType>) {
+  const locked = draggable === false
   const definition = nodeRegistry.get(data?.type ?? LLM_CHAT_NODE_TYPE)
 
   // The latest run's state for this node, from the realtime subscription. It
@@ -170,7 +175,6 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
     }))
     .filter((entry) => entry.ports.length > 0)
 
-  const running = isRunning(resolved.run.state)
   const runError =
     resolved.run.state === "failed"
       ? (liveRun?.error ?? "This step failed.")
@@ -197,16 +201,14 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
         description={resolved.variant?.description ?? definition.description}
         actions={
           <>
-            {/* Inert this pass: nothing dispatches a run yet. Rendered anyway
-                so the header's final shape is settled before the executor
-                lands, rather than reflowing the card later. */}
-            <HeaderButton label="Reset" disabled>
-              <RotateCcw className="size-3.5" />
-            </HeaderButton>
-            <RunButton disabled running={running} />
-            <HeaderButton label="More actions" disabled>
-              <MoreHorizontal className="size-3.5" />
-            </HeaderButton>
+            {locked ? (
+              <Lock
+                className="size-3.5 shrink-0 text-muted-foreground/70"
+                aria-label="Locked"
+              />
+            ) : null}
+            <NodeRunControls nodeId={id} />
+            <NodeMenu nodeId={id} locked={locked} />
           </>
         }
       />
@@ -447,61 +449,5 @@ function OutputRowImpl({
 }
 
 const OutputRow = memo(OutputRowImpl)
-
-type HeaderButtonProps = {
-  label: string
-  disabled?: boolean
-  onClick?: () => void
-  children: React.ReactNode
-  className?: string
-}
-
-function HeaderButton({
-  label,
-  disabled,
-  onClick,
-  children,
-  className,
-}: HeaderButtonProps) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        "nodrag shrink-0 rounded-sm text-muted-foreground/70 transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40",
-        className
-      )}
-    >
-      {children}
-    </button>
-  )
-}
-
-function RunButton({
-  disabled,
-  running,
-  onClick,
-}: {
-  disabled?: boolean
-  running: boolean
-  onClick?: () => void
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={running ? "Running" : "Run this node"}
-      title={running ? "Running" : "Run this node"}
-      disabled={disabled}
-      onClick={onClick}
-      className="nodrag flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 transition-colors outline-none hover:bg-emerald-500/20 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 dark:text-emerald-400"
-    >
-      <Play className="size-3 fill-current" />
-      {running ? "Running" : "Run"}
-    </button>
-  )
-}
 
 export const LlmNode = memo(LlmNodeImpl)

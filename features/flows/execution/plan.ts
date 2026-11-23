@@ -53,6 +53,8 @@ export type PlanIssueCode =
   | "open-slot"
   | "node-inputs"
   | "unreachable"
+  | "unknown-target"
+  | "no-reusable-output"
 
 export type PlanIssue = {
   code: PlanIssueCode
@@ -104,10 +106,18 @@ export type ExecutionPlan = {
  * who drew the graph, because every caller has a place to show one and none of
  * them can do anything useful with a stack trace.
  */
-export function planExecution(graph: {
-  nodes: unknown[]
-  edges: unknown[]
-}): ExecutionPlan {
+export type PlanOptions = {
+  /** Plan only this node and its ancestors instead of everything feeding the Response node. */
+  target?: string
+}
+
+export function planExecution(
+  graph: {
+    nodes: unknown[]
+    edges: unknown[]
+  },
+  options: PlanOptions = {}
+): ExecutionPlan {
   const issues: PlanIssue[] = []
   const fail = (issue: Omit<PlanIssue, "severity">) =>
     issues.push({ ...issue, severity: "error" })
@@ -183,7 +193,20 @@ export function planExecution(graph: {
     return handles?.acceptsInputs === true && handles.emitsOutputs === false
   })
 
-  if (terminals.length === 0) {
+  const target = options.target
+    ? parsed.nodes.find((node) => node.id === options.target)
+    : undefined
+
+  if (options.target && !target) {
+    fail({
+      code: "unknown-target",
+      nodeId: options.target,
+      message: "The node to run is no longer on the canvas.",
+    })
+    return { nodes: [], levels: [], edges: [], issues, runnable: false }
+  }
+
+  if (!target && terminals.length === 0) {
     fail({
       code: "no-terminal",
       message:
@@ -204,12 +227,12 @@ export function planExecution(graph: {
   // this walk regardless of what it feeds, the way ComfyUI marks OUTPUT_NODE.
   // That belongs on the execution contract, not here.
   const contributing = ancestorsOf(
-    terminals.map((node) => node.id),
+    target ? [target.id] : terminals.map((node) => node.id),
     parsed.edges,
     resolved
   )
 
-  for (const node of parsed.nodes) {
+  for (const node of target ? [] : parsed.nodes) {
     if (contributing.has(node.id)) continue
     const label = resolved.get(node.id)?.label
     if (!label) continue

@@ -14,7 +14,7 @@
  * atomically, which is what these call sites actually need.
  */
 
-import { and, eq, gte, inArray, lt, sql } from "drizzle-orm"
+import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import {
@@ -484,4 +484,41 @@ export async function getNodeRuns(runId: string, since: Date) {
 export async function getRunsByIds(runIds: readonly string[]) {
   if (runIds.length === 0) return []
   return db.select().from(workflowRuns).where(inArray(workflowRuns.id, runIds))
+}
+
+/** How far back a re-run looks for reusable outputs; also bounds the partitions scanned. */
+const REUSE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+
+export type ReusableOutputs = {
+  nodeId: string
+  outputs: Record<PortId, unknown> | null
+  itemCount: number | null
+}
+
+export async function latestNodeOutputs(input: {
+  orgId: string
+  workflowId: string
+  nodeIds: readonly string[]
+}): Promise<ReusableOutputs[]> {
+  if (input.nodeIds.length === 0) return []
+  const since = new Date(Date.now() - REUSE_WINDOW_MS)
+
+  return db
+    .selectDistinctOn([workflowNodeRuns.nodeId], {
+      nodeId: workflowNodeRuns.nodeId,
+      outputs: sql<Record<PortId, unknown> | null>`${workflowNodeRuns.outputs}`,
+      itemCount: workflowNodeRuns.itemCount,
+    })
+    .from(workflowNodeRuns)
+    .innerJoin(workflowRuns, eq(workflowRuns.id, workflowNodeRuns.runId))
+    .where(
+      and(
+        eq(workflowNodeRuns.orgId, input.orgId),
+        eq(workflowRuns.workflowId, input.workflowId),
+        inArray(workflowNodeRuns.nodeId, [...input.nodeIds]),
+        eq(workflowNodeRuns.state, "succeeded"),
+        nodeRunsSince(since)
+      )
+    )
+    .orderBy(workflowNodeRuns.nodeId, desc(workflowNodeRuns.createdAt))
 }

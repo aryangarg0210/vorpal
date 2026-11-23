@@ -1,8 +1,10 @@
 "use client"
 
 import { memo, type ReactNode } from "react"
+import { useNodeId } from "@xyflow/react"
 
 import { cn } from "@/lib/utils"
+import { useScopedRunNodes } from "@/features/flows/execution/ui/run-provider"
 import { NODE_RUN_STATE_SPECS, type NodeRunState } from "../registries"
 
 /**
@@ -39,6 +41,10 @@ function NodeShellImpl({
   className,
   children,
 }: NodeShellProps) {
+  const nodeId = useNodeId()
+  const scopedRun = useScopedRunNodes()
+  const outsideRun =
+    scopedRun !== undefined && nodeId !== null && !scopedRun.has(nodeId)
   const spec = NODE_RUN_STATE_SPECS[runState]
   const glowing = runState !== "idle"
 
@@ -56,7 +62,9 @@ function NodeShellImpl({
       }}
       title={issue}
       className={cn(
-        "relative rounded-xl border border-border bg-card shadow-sm transition-shadow",
+        // React Flow drops `nopan` from non-draggable (locked) nodes, letting the
+        // pane swallow mousedown so menus and fields inside stop working.
+        "nopan relative rounded-xl border border-border bg-card shadow-sm transition-shadow",
         // A run's glow takes precedence: during a run the state is the news,
         // and the issue was either fixed or the run would not have started.
         issue && !glowing && "border-dashed border-destructive",
@@ -65,6 +73,7 @@ function NodeShellImpl({
         selected &&
           "ring-2 ring-[#6366f1] ring-offset-1 ring-offset-background",
         spec.pulse && "animate-pulse",
+        outsideRun && "opacity-40 grayscale transition-[opacity,filter]",
         className
       )}
     >

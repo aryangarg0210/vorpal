@@ -20,6 +20,11 @@ import {
   nodeValuesOf,
   type NodeRunValues,
 } from "@/features/flows/execution/node-values"
+import {
+  parseRunScope,
+  RUN_SCOPE_METADATA_KEY,
+  type RunScope,
+} from "@/features/flows/execution/run-scope"
 import type { NodeRunState } from "@/features/flows/nodes/registries"
 import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
 import { useRunTrace } from "./run-panel/use-run-data"
@@ -118,7 +123,17 @@ export function WorkflowRunsProvider({
   // canvas reads it, and a per-node build would repeat the same walk N times.
   const latest = useMemo(() => latestOf(orchestratorRuns), [orchestratorRuns])
   const nodeStates = useMemo(() => nodeStatesOf(latest), [latest])
-  const latestResponse = useMemo(() => responseOf(latest), [latest])
+  // A path or single-node run never reaches the Response node, so it must not
+  // replace the answer the last full run left there.
+  const latestResponse = useMemo(
+    () =>
+      responseOf(
+        latestOf(
+          orchestratorRuns.filter((run) => runScopeOf(run).kind === "all")
+        )
+      ),
+    [orchestratorRuns]
+  )
 
   // Values are not on the socket — metadata is capped and re-sent whole on
   // every change — so they are read from the trace rows instead. The key moves
@@ -228,6 +243,21 @@ function latestOf(runs: readonly WorkflowRun[]): WorkflowRun | undefined {
 export function useLatestRun(): WorkflowRun | undefined {
   const { runs } = useRuns()
   return useMemo(() => latestOf(runs), [runs])
+}
+
+export function runScopeOf(run: WorkflowRun): RunScope {
+  return parseRunScope(run.metadata?.[RUN_SCOPE_METADATA_KEY])
+}
+
+export function useScopedRunNodes(): ReadonlySet<string> | undefined {
+  const runs = useContext(RunsContext)?.runs
+  return useMemo(() => {
+    const live = runs?.find(isLive)
+    if (!live) return undefined
+    const scope = runScopeOf(live)
+    if (scope.kind === "all") return undefined
+    return new Set([scope.nodeId, ...stepsOf(live).map((step) => step.nodeId)])
+  }, [runs])
 }
 
 /** The run currently in flight, if any. A Stop button reads this. */

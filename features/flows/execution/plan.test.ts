@@ -366,4 +366,49 @@ describe("planExecution", () => {
     expect(second.levels).toEqual(first.levels)
     expect(codes(second)).toEqual(codes(first))
   })
+
+  describe("with a target", () => {
+    it("plans only the target and its ancestors", () => {
+      const plan = planExecution(happyGraph(), { target: "llm" })
+
+      expect(codes(plan)).toEqual([])
+      expect(plan.levels).toEqual([["request"], ["llm"]])
+      expect(plan.edges.map((e) => e.id)).toEqual(["e1"])
+    })
+
+    it("does not need a Response node", () => {
+      const graph = happyGraph()
+      const plan = planExecution(
+        {
+          nodes: graph.nodes.filter((n) => n.id !== "response"),
+          edges: [graph.edges[0]],
+        },
+        { target: "llm" }
+      )
+
+      expect(codes(plan)).toEqual([])
+      expect(plan.runnable).toBe(true)
+    })
+
+    it("ignores problems outside the target's path", () => {
+      const graph = happyGraph()
+      const plan = planExecution(
+        {
+          nodes: [...graph.nodes, llmInstance("other", { prompt: "" })],
+          edges: graph.edges,
+        },
+        { target: "llm" }
+      )
+
+      expect(codes(plan)).toEqual([])
+      expect(plan.issues).toEqual([])
+    })
+
+    it("refuses a target that is not in the graph", () => {
+      const plan = planExecution(happyGraph(), { target: "gone" })
+
+      expect(codes(plan)).toEqual(["unknown-target"])
+      expect(plan.runnable).toBe(false)
+    })
+  })
 })
