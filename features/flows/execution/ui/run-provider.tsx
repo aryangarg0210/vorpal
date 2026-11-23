@@ -42,6 +42,8 @@ type RunsContextValue = {
   runs: WorkflowRun[]
   /** Per-node state of the latest run, computed once for every node to read. */
   nodeStates: ReadonlyMap<string, NodeRunView>
+  /** What the latest run's Response node collected; see `LatestResponse`. */
+  latestResponse: LatestResponse
   /** Swaps in a fresher token, e.g. the one a successful Run hands back. */
   replaceToken: (token: string) => void
   error?: Error
@@ -105,10 +107,9 @@ export function WorkflowRunsProvider({
 
   // Built here, once per update, rather than in each node: every node on the
   // canvas reads it, and a per-node build would repeat the same walk N times.
-  const nodeStates = useMemo(
-    () => nodeStatesOf(latestOf(orchestratorRuns)),
-    [orchestratorRuns]
-  )
+  const latest = useMemo(() => latestOf(orchestratorRuns), [orchestratorRuns])
+  const nodeStates = useMemo(() => nodeStatesOf(latest), [latest])
+  const latestResponse = useMemo(() => responseOf(latest), [latest])
 
   const replaceToken = useCallback((token: string) => setAccessToken(token), [])
 
@@ -117,10 +118,18 @@ export function WorkflowRunsProvider({
       workflowId,
       runs: orchestratorRuns,
       nodeStates,
+      latestResponse,
       replaceToken,
       error,
     }),
-    [workflowId, orchestratorRuns, nodeStates, replaceToken, error]
+    [
+      workflowId,
+      orchestratorRuns,
+      nodeStates,
+      latestResponse,
+      replaceToken,
+      error,
+    ]
   )
 
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>
@@ -248,6 +257,45 @@ export function useNodeRunStates(): ReadonlyMap<string, NodeRunView> {
  */
 export function useNodeRunView(nodeId: string): NodeRunView | undefined {
   return useContext(RunsContext)?.nodeStates.get(nodeId)
+}
+
+/**
+ * The latest run's answer, as the Response node shows it.
+ *
+ * `values` is keyed by result-field *label* (`gemini_3_5_flash`), because that
+ * is how `collectResponse` keys the run's output — the label is the flow's
+ * public response signature, the same name an API caller reads. Only a run that
+ * succeeded has values; the other states say why there are none.
+ */
+export type LatestResponse =
+  | { status: "none" }
+  | { status: "running" }
+  | { status: "failed"; error?: string }
+  | { status: "succeeded"; values: Readonly<Record<string, unknown>> }
+
+const NO_RESPONSE: LatestResponse = { status: "none" }
+
+function responseOf(run: WorkflowRun | undefined): LatestResponse {
+  if (!run) return NO_RESPONSE
+  if (!isFinishedStatus(run.status)) return { status: "running" }
+
+  const output = run.output
+  if (output && output.ok && "output" in output) {
+    return { status: "succeeded", values: output.output }
+  }
+  const error =
+    output && !output.ok && "error" in output
+      ? output.error
+      : run.error?.message
+  return { status: "failed", error }
+}
+
+/**
+ * What the latest run's Response node collected. Safe outside the provider,
+ * where there are no runs and so no response.
+ */
+export function useLatestResponse(): LatestResponse {
+  return useContext(RunsContext)?.latestResponse ?? NO_RESPONSE
 }
 
 /** The workflow these runs belong to, and a way to adopt a fresher token. */

@@ -1,11 +1,15 @@
 "use client"
 
-import { memo, useMemo } from "react"
+import { memo, useMemo, useState } from "react"
 import type { Node, NodeProps } from "@xyflow/react"
 
 import { cn } from "@/lib/utils"
 import { useNodeIssue } from "@/features/flows/execution/ui/graph-validation"
-import { useNodeRunView } from "@/features/flows/execution/ui/run-provider"
+import {
+  useLatestResponse,
+  useNodeRunView,
+  type LatestResponse,
+} from "@/features/flows/execution/ui/run-provider"
 import { RESPONSE_NODE_TYPE } from "../../definitions/response"
 import {
   colorOf,
@@ -13,9 +17,10 @@ import {
   nodeRegistry,
   resolveNode,
   type NodeInstanceData,
-  type PortValue,
   type ResolvedInputPort,
 } from "../../registries"
+import { Spinner } from "@/components/ui/spinner"
+import { CopyButton } from "../copy-button"
 import { NodeHeader } from "../node-header"
 import { NodeShell } from "../node-shell"
 import { PortHandle } from "../port-handle"
@@ -44,6 +49,9 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
   // takes precedence over `data.run`, which is local-only and never written.
   const liveRun = useNodeRunView(id)
   const issue = useNodeIssue(id)
+  // The answer itself. The node computes nothing, so its values only ever
+  // exist on the run: `data.outputs` is never written for a Response node.
+  const response = useLatestResponse()
 
   /**
    * The stored graph is an unvalidated jsonb blob, so a node saved before a
@@ -99,7 +107,13 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
             <ResultField
               key={port.id}
               port={port}
-              value={instance.outputs?.[port.id]}
+              // The run keys its answer by field label; see `LatestResponse`.
+              value={
+                response.status === "succeeded"
+                  ? response.values[port.label]
+                  : undefined
+              }
+              response={response}
             />
           ))}
         </div>
@@ -133,10 +147,11 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
 
 type ResultFieldProps = {
   port: ResolvedInputPort
-  value: PortValue | undefined
+  value: unknown
+  response: LatestResponse
 }
 
-function ResultFieldImpl({ port, value }: ResultFieldProps) {
+function ResultFieldImpl({ port, value, response }: ResultFieldProps) {
   return (
     <div className="relative px-3 py-1.5">
       {/* Pinned to the node's edge rather than the card's, so an edge lands on
@@ -167,18 +182,70 @@ function ResultFieldImpl({ port, value }: ResultFieldProps) {
           A flat read-only box rather than a `ControlRenderer`. The controls are
           editors keyed to a type, and a result may be an image or an audio clip
           as easily as text — a disabled textarea holding "[object Object]" is
-          worse than nothing. Per-type result previews arrive with the executor,
-          which is also when a value first exists to preview.
+          worse than nothing.
         */}
-        <div className="mt-1.5 rounded-md bg-muted/40 px-2 py-1.5 text-xs">
-          {value === undefined || value === null || value === "" ? (
-            <span className="text-muted-foreground/70">No output yet</span>
-          ) : (
-            <span className="line-clamp-3 break-words text-foreground">
-              {typeof value === "string" ? value : JSON.stringify(value)}
-            </span>
-          )}
-        </div>
+        {value === undefined || value === null || value === "" ? (
+          <div className="mt-1.5 flex items-center gap-1.5 rounded-md bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground/70">
+            {response.status === "running" ? (
+              <>
+                <Spinner className="size-3" />
+                Running…
+              </>
+            ) : response.status === "failed" ? (
+              <span className="text-destructive/80">
+                The last run failed before producing this.
+              </span>
+            ) : (
+              "No output yet"
+            )}
+          </div>
+        ) : (
+          <ResultValue
+            text={
+              typeof value === "string" ? value : JSON.stringify(value, null, 2)
+            }
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A result can be one word or a ten-page paper. Collapsed it previews a few
+ * lines so the node keeps a sane height on the canvas; expanded it scrolls
+ * inside itself. `nowheel` keeps that scroll from zooming the canvas, and
+ * `nodrag` lets text be selected without dragging the node.
+ */
+function ResultValue({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const long = text.length > 240 || text.split("\n").length > 4
+
+  return (
+    <div className="mt-1.5 rounded-md bg-muted/40 text-xs">
+      <div
+        className={cn(
+          "nodrag nowheel cursor-text px-2 py-1.5 break-words whitespace-pre-wrap text-foreground select-text",
+          expanded
+            ? "max-h-80 overflow-y-auto"
+            : long && "line-clamp-4 overflow-hidden"
+        )}
+      >
+        {text}
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 py-1">
+        {long ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((open) => !open)}
+            className="nodrag text-[11px] font-medium text-muted-foreground hover:text-foreground"
+          >
+            {expanded ? "Show less" : "Show all"}
+          </button>
+        ) : (
+          <span />
+        )}
+        <CopyButton value={text} label="Copy result" />
       </div>
     </div>
   )
