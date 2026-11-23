@@ -11,7 +11,10 @@ import type { PortValue } from "@/features/flows/nodes/registries"
 import { resolveInstance } from "@/features/flows/ui/canvas/resolve-instance"
 
 import { cancelWorkflowRunAction, runWorkflowAction } from "../actions"
+import { useRightSidebar } from "@/features/flows/ui/right-sidebar"
+
 import { useGraphValidation } from "./graph-validation"
+import { useRunPanel } from "./run-panel/run-panel-context"
 import {
   isFinishedStatus,
   useLatestRun,
@@ -39,6 +42,8 @@ export function WorkflowRunButton() {
   const latestRun = useLatestRun()
   const [isPending, startTransition] = useTransition()
   const validation = useGraphValidation()
+  const { setTab } = useRunPanel()
+  const { setOpen: openSidebar } = useRightSidebar()
 
   // The Trigger.dev id of the last run this button started. It closes the gap
   // between the action returning and the subscription delivering the run, so
@@ -154,6 +159,10 @@ export function WorkflowRunButton() {
           // A fresh hour of subscription, minted with the run.
           replaceToken(result.data.publicAccessToken)
           setStartedRunId(result.data.triggerRunId)
+          // Bring the live view forward, so the run is watched from the
+          // moment it starts rather than found later.
+          setTab("runs")
+          openSidebar(true)
         })
       }}
     >

@@ -135,3 +135,31 @@ export async function listRunNodeExecutions(runId: string, since: Date) {
       )
   )
 }
+
+/**
+ * The Trigger.dev run behind one node execution, for fetching a value the
+ * trace truncated.
+ *
+ * Scoped to a run the caller has already resolved through `findWorkflowRun`,
+ * which is the tenant check — a row id from the browser alone never reaches
+ * Trigger.dev.
+ */
+export async function findNodeRunTriggerId(params: {
+  runId: string
+  since: Date
+  nodeRunId: string
+}): Promise<string | null | undefined> {
+  const [row] = await db
+    .select({ triggerRunId: workflowNodeRuns.triggerRunId })
+    .from(workflowNodeRuns)
+    .where(
+      and(
+        eq(workflowNodeRuns.id, params.nodeRunId),
+        eq(workflowNodeRuns.runId, params.runId),
+        gte(workflowNodeRuns.createdAt, params.since)
+      )
+    )
+    .limit(1)
+
+  return row ? row.triggerRunId : undefined
+}

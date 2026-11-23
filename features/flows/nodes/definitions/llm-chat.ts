@@ -176,7 +176,12 @@ export const llmChatNode = defineNode({
   outputs: [
     output.text("response", {
       label: "Response",
-      preview: { kind: "textarea", rows: 3, placeholder: "No output yet" },
+      preview: {
+        kind: "textarea",
+        rows: 3,
+        expandable: true,
+        placeholder: "No output yet",
+      },
     }),
   ],
 

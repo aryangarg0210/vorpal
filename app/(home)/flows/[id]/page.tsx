@@ -5,6 +5,7 @@ import { getOrCreateWorkflowRoom } from "@/lib/liveblocks/rooms"
 import { createRunsToken } from "@/features/flows/execution/run-service"
 import { WorkflowValidationProvider } from "@/features/flows/execution/ui/graph-validation"
 import { WorkflowRunButton } from "@/features/flows/execution/ui/run-button"
+import { RunPanelProvider } from "@/features/flows/execution/ui/run-panel/run-panel-context"
 import { WorkflowValidationStatus } from "@/features/flows/execution/ui/validation-status"
 import { WorkflowRunsProvider } from "@/features/flows/execution/ui/run-provider"
 import { WorkflowError } from "@/features/flows/lib/errors"
@@ -94,30 +95,32 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
       <WorkflowRunsProvider workflowId={workflow.id} accessToken={runsToken}>
         <WorkflowCanvasProvider>
           <WorkflowValidationProvider>
-            <RightSidebarProvider>
-              <RightSidebarInset
-                // Presence sits outside the toolbar's box — it says who is
-                // here, it is not something to click.
-                toolbarLeading={<WorkflowAvatarStack />}
-                toolbar={
-                  // A template is copied, not run: it belongs to no org, so
-                  // Run would be refused. See `UseTemplateButton`.
-                  workflow.isSystem ? (
-                    <UseTemplateButton workflowId={workflow.id} />
-                  ) : (
-                    <>
-                      <WorkflowValidationStatus />
-                      <WorkflowRunButton />
-                    </>
-                  )
-                }
-              >
-                <WorkflowCanvas graph={workflow.graph} />
-              </RightSidebarInset>
-              <RightSidebar>
-                <WorkflowOverview />
-              </RightSidebar>
-            </RightSidebarProvider>
+            <RunPanelProvider>
+              <RightSidebarProvider>
+                <RightSidebarInset
+                  // Presence sits outside the toolbar's box — it says who is
+                  // here, it is not something to click.
+                  toolbarLeading={<WorkflowAvatarStack />}
+                  toolbar={
+                    // A template is copied, not run: it belongs to no org, so
+                    // Run would be refused. See `UseTemplateButton`.
+                    workflow.isSystem ? (
+                      <UseTemplateButton workflowId={workflow.id} />
+                    ) : (
+                      <>
+                        <WorkflowValidationStatus />
+                        <WorkflowRunButton />
+                      </>
+                    )
+                  }
+                >
+                  <WorkflowCanvas graph={workflow.graph} />
+                </RightSidebarInset>
+                <RightSidebar>
+                  <WorkflowOverview />
+                </RightSidebar>
+              </RightSidebarProvider>
+            </RunPanelProvider>
           </WorkflowValidationProvider>
         </WorkflowCanvasProvider>
       </WorkflowRunsProvider>

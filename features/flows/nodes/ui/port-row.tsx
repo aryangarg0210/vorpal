@@ -15,7 +15,10 @@ import type {
   PortTypeId,
   PortValue,
 } from "../registries"
+import { Textarea } from "@/components/ui/textarea"
 import { ControlRenderer } from "./controls"
+import { CopyButton } from "./copy-button"
+import { ExpandView } from "./expand-view"
 import { InlineRename } from "./inline-rename"
 import { PortHandle } from "./port-handle"
 import { useCommittedValue } from "./use-committed-value"
@@ -52,6 +55,12 @@ type PortRowProps = {
   onCommit: (value: PortValue) => void
   /** Wired ports lock: upstream owns the value. */
   readOnly?: boolean
+  /**
+   * Where a value the row shows but does not own came from — "From Request",
+   * "From last run". Shown small beside the label so a locked box is never
+   * mistaken for something typed here.
+   */
+  hint?: string
 
   /** Slot before the label — a drag grip, a type icon. */
   leading?: ReactNode
@@ -79,6 +88,7 @@ function PortRowImpl({
   value,
   onCommit,
   readOnly = false,
+  hint,
   leading,
   actions,
   renamable = false,
@@ -103,6 +113,7 @@ function PortRowImpl({
   )
 
   const controlId = `${portId}-control`
+  const expandable = control?.kind === "textarea" && control.expandable === true
 
   return (
     <div
@@ -149,7 +160,36 @@ function PortRowImpl({
             </label>
           )}
 
+          {hint ? (
+            <span className="min-w-0 truncate text-[10px] text-muted-foreground">
+              {hint}
+            </span>
+          ) : null}
+
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {expandable ? (
+              <ExpandView
+                title={label}
+                description={hint ?? description}
+                onClose={flush}
+              >
+                {() => (
+                  <ExpandedText
+                    id={`${controlId}-expanded`}
+                    value={draft}
+                    readOnly={readOnly}
+                    placeholder={
+                      control?.kind === "textarea"
+                        ? readOnly
+                          ? control.connectedPlaceholder
+                          : control.placeholder
+                        : undefined
+                    }
+                    onChange={(next) => change(next)}
+                  />
+                )}
+              </ExpandView>
+            ) : null}
             {description ? (
               <Tooltip>
                 <TooltipTrigger
@@ -182,6 +222,43 @@ function PortRowImpl({
           </div>
         ) : null}
       </div>
+    </div>
+  )
+}
+
+/**
+ * The expanded editor. Bound to the row's own draft rather than a copy, so the
+ * box on the node and the box in the dialog are one value and cannot race.
+ */
+function ExpandedText({
+  id,
+  value,
+  readOnly,
+  placeholder,
+  onChange,
+}: {
+  id: string
+  value: PortValue | undefined
+  readOnly: boolean
+  placeholder?: string
+  onChange: (next: string) => void
+}) {
+  const text = typeof value === "string" ? value : ""
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <Textarea
+        id={id}
+        value={text}
+        readOnly={readOnly}
+        placeholder={placeholder}
+        onChange={(event) => onChange(event.target.value)}
+        className="min-h-[50vh] flex-1 resize-none font-mono text-xs"
+      />
+      {text ? (
+        <div className="flex justify-end">
+          <CopyButton value={text} label="Copy" />
+        </div>
+      ) : null}
     </div>
   )
 }

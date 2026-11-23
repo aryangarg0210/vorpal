@@ -7,6 +7,8 @@
  * has dropped the runs.
  */
 
+import { runs } from "@trigger.dev/sdk"
+
 import { resolveOrgUsers } from "@/lib/liveblocks/users"
 
 // Registers every node type, so a step's label and icon resolve from the
@@ -19,6 +21,7 @@ import { getGraphSnapshot } from "../trace-repository"
 import { WorkflowError } from "../../lib/errors"
 import { decodeRunCursor, encodeRunCursor, assertRunId } from "./cursor"
 import {
+  findNodeRunTriggerId,
   findWorkflowRun,
   listRunNodeExecutions,
   listWorkflowRuns,
@@ -91,6 +94,87 @@ export async function getRunTrace(params: {
     },
     steps: buildSteps(graph, executions),
   }
+}
+
+/**
+ * One port's value from one node execution, in full.
+ *
+ * The trace keeps at most a few kilobytes per value, which a model's reply
+ * routinely exceeds. The untruncated value still exists on the Trigger.dev run
+ * that produced it — as its output, or inside its payload for an input — for
+ * as long as the plan retains runs, so that is where this reads it from.
+ *
+ * Passthrough nodes never had a Trigger.dev run, and Trigger.dev offloads
+ * anything past 512KB to a presigned URL; both are reported plainly rather
+ * than fetched, so the canvas can point at the run panel instead.
+ */
+export async function getNodeRunValue(params: {
+  orgId: string
+  workflowId: string
+  runId: string
+  nodeRunId: string
+  side: "inputs" | "outputs"
+  portId: string
+}): Promise<unknown> {
+  const run = await findWorkflowRun({
+    orgId: params.orgId,
+    workflowId: params.workflowId,
+    runId: assertRunId(params.runId),
+  })
+  if (!run) {
+    throw new WorkflowError("not_found", "That run could not be found.")
+  }
+
+  const triggerRunId = await findNodeRunTriggerId({
+    runId: run.id,
+    since: run.createdAt,
+    nodeRunId: assertRunId(params.nodeRunId),
+  })
+  if (!triggerRunId) {
+    throw new WorkflowError(
+      "not_found",
+      "The full value was not kept for this step."
+    )
+  }
+
+  let retrieved: Awaited<ReturnType<typeof runs.retrieve>>
+  try {
+    retrieved = await runs.retrieve(triggerRunId)
+  } catch {
+    throw new WorkflowError(
+      "not_found",
+      "This run is past its log retention, so only the preview remains."
+    )
+  }
+
+  // A node task returns `NodeExecutionOutput` — `{ outputs, costUsd }` — and
+  // takes `NodeRunPayload`, whose resolved inputs are under `values`.
+  const record =
+    params.side === "outputs"
+      ? asRecord(asRecord(retrieved.output)?.outputs)
+      : asRecord(asRecord(retrieved.payload)?.values)
+  const offloaded =
+    params.side === "outputs"
+      ? retrieved.outputPresignedUrl
+      : retrieved.payloadPresignedUrl
+
+  if (!record) {
+    throw new WorkflowError(
+      "not_found",
+      offloaded
+        ? "This value is too large to show on the canvas."
+        : "The full value is no longer available."
+    )
+  }
+  // A missing port is an error, not an empty value: returning null here would
+  // read on the canvas as "no output yet" for a reply that does exist.
+  if (!Object.hasOwn(record, params.portId)) {
+    throw new WorkflowError(
+      "not_found",
+      "The full value is no longer available."
+    )
+  }
+  return record[params.portId]
 }
 
 /**
