@@ -258,7 +258,9 @@ export async function copyWorkflow(params: {
     select
       ${params.orgId}::text,
       ${params.userId}::text,
-      left('Copy of ' || "name", ${params.nameMaxLength}),
+      -- A workflow made from a template is the org's own, not a copy of one
+      -- of its workflows, so it keeps the template's name.
+      left(case when "is_system" then "name" else 'Copy of ' || "name" end, ${params.nameMaxLength}),
       false,
       "thumbnail_url",
       "graph"
@@ -309,9 +311,6 @@ export async function purgeWorkflow(workflowId: string): Promise<void> {
   await db
     .delete(workflows)
     .where(
-      and(
-        eq(workflows.id, workflowId),
-        sql`${workflows.deletedAt} is not null`
-      )
+      and(eq(workflows.id, workflowId), sql`${workflows.deletedAt} is not null`)
     )
 }
