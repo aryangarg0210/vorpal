@@ -12,6 +12,7 @@ import { getActiveOrgId, getWorkflowById } from "@/features/flows/lib/queries"
 import { WorkflowAvatarStack } from "@/features/flows/ui/canvas/workflow-avatar-stack"
 import { WorkflowCanvas } from "@/features/flows/ui/canvas/workflow-canvas"
 import { WorkflowCanvasProvider } from "@/features/flows/ui/canvas/workflow-canvas-provider"
+import { UseTemplateButton } from "@/features/flows/ui/canvas/use-template-button"
 import { WorkflowRoom } from "@/features/flows/ui/canvas/workflow-room"
 import { WorkflowOverview } from "@/features/flows/ui/components/workflow-overview"
 import {
@@ -99,10 +100,16 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
                 // here, it is not something to click.
                 toolbarLeading={<WorkflowAvatarStack />}
                 toolbar={
-                  <>
-                    <WorkflowValidationStatus />
-                    <WorkflowRunButton />
-                  </>
+                  // A template is copied, not run: it belongs to no org, so
+                  // Run would be refused. See `UseTemplateButton`.
+                  workflow.isSystem ? (
+                    <UseTemplateButton workflowId={workflow.id} />
+                  ) : (
+                    <>
+                      <WorkflowValidationStatus />
+                      <WorkflowRunButton />
+                    </>
+                  )
                 }
               >
                 <WorkflowCanvas graph={workflow.graph} />

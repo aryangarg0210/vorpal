@@ -36,6 +36,13 @@
       "when": 1790370040770,
       "tag": "0004_workflows_soft_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795412703593,
+      "tag": "0005_seed_research_paper_template",
+      "breakpoints": true
     }
   ]
 }
