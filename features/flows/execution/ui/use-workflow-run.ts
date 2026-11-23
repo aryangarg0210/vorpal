@@ -12,6 +12,7 @@ import { useRightSidebar } from "@/features/flows/ui/right-sidebar"
 import { cancelWorkflowRunAction, runWorkflowAction } from "../actions"
 import { planExecution } from "../plan"
 import { planOptionsFor, type RunScope } from "../run-scope"
+import { serializeCanvasGraph } from "./canvas-graph"
 import { useGraphValidation } from "./graph-validation"
 import { useRunPanel } from "./run-panel/run-panel-context"
 import {
@@ -79,7 +80,7 @@ export function useWorkflowRun(scope: RunScope): WorkflowRunControl {
   function start() {
     const nodes = getNodes()
     const edges = getEdges()
-    const graph = graphOf(nodes, edges)
+    const graph = serializeCanvasGraph(nodes, edges)
 
     const plan =
       scope.kind === "all"
@@ -176,19 +177,6 @@ export function useWorkflowRun(scope: RunScope): WorkflowRunControl {
 function sameScope(a: RunScope, b: RunScope): boolean {
   if (a.kind === "all" || b.kind === "all") return a.kind === b.kind
   return a.kind === b.kind && a.nodeId === b.nodeId
-}
-
-function graphOf(nodes: Node[], edges: Edge[]) {
-  return {
-    nodes: nodes.map(({ id, type, data }) => ({ id, type, data })),
-    edges: edges.map(({ id, source, sourceHandle, target, targetHandle }) => ({
-      id,
-      source,
-      sourceHandle: sourceHandle ?? null,
-      target,
-      targetHandle: targetHandle ?? null,
-    })),
-  }
 }
 
 function requestInput(nodes: Node[], edges: Edge[]) {

@@ -34,6 +34,7 @@ import {
   planOptionsFor,
   type RunScope,
 } from "./run-scope"
+import { isTruncatedValue } from "./history/types"
 import { snapshotGraph } from "./snapshot"
 import { workflowRunTags, workflowSubscriptionTag } from "./tags"
 import {
@@ -192,7 +193,10 @@ async function reusableOutputs(args: {
         `${label} has no earlier result to reuse. Run the path instead.`
       )
     }
-    if (row.itemCount !== null || hasTruncatedValue(row.outputs)) {
+    if (
+      row.itemCount !== null ||
+      Object.values(row.outputs).some(isTruncatedValue)
+    ) {
       return refuse(
         node.id,
         `${label}'s earlier result can't be reused. Run the path instead.`
@@ -213,13 +217,6 @@ function refuse(nodeId: string, message: string) {
       message,
     },
   }
-}
-
-function hasTruncatedValue(values: Record<string, unknown>): boolean {
-  return Object.values(values).some(
-    (value) =>
-      typeof value === "object" && value !== null && "__truncated" in value
-  )
 }
 
 /**

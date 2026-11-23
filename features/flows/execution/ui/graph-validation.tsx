@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo } from "react"
 import { useStore, type Edge, type Node } from "@xyflow/react"
 
 import { planExecution, type PlanIssue } from "../plan"
+import { serializeCanvasGraph } from "./canvas-graph"
 
 /**
  * The planner's verdict on the canvas, recomputed as the graph is wired.
@@ -87,18 +88,7 @@ export function WorkflowValidationProvider({
   const value = useMemo<GraphValidation>(() => {
     if (nodes.length === 0) return EMPTY
 
-    const plan = planExecution({
-      nodes: nodes.map(({ id, type, data }) => ({ id, type, data })),
-      edges: edges.map(
-        ({ id, source, sourceHandle, target, targetHandle }) => ({
-          id,
-          source,
-          sourceHandle: sourceHandle ?? null,
-          target,
-          targetHandle: targetHandle ?? null,
-        })
-      ),
-    })
+    const plan = planExecution(serializeCanvasGraph(nodes, edges))
 
     const byNode = new Map<string, PlanIssue[]>()
     for (const issue of plan.issues) {
