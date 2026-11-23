@@ -3,6 +3,11 @@
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
 <!-- END:nextjs-agent-rules -->
+# Code comments
+
+- Default to no comments. Names and types should explain the code.
+- Only add a comment for a non-obvious *why*: a workaround, a library quirk, or a constraint the code can't show. Keep it to one line where possible.
+- No doc blocks that restate what a component or function does, no section-divider banners, no comments narrating the next line, and no "placeholder"/"for now" notes.
 
 <!-- BEGIN:neon-drizzle-agent-rules -->
 # Database: Neon Postgres + Drizzle ORM
