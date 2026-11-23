@@ -114,7 +114,12 @@ export default async function WorkflowPage({ params }: WorkflowPageProps) {
                     )
                   }
                 >
-                  <WorkflowCanvas graph={workflow.graph} />
+                  <WorkflowCanvas
+                    graph={workflow.graph}
+                    workflowId={workflow.id}
+                    name={workflow.name}
+                    editable={!workflow.isSystem}
+                  />
                 </RightSidebarInset>
                 <RightSidebar>
                   <WorkflowOverview />

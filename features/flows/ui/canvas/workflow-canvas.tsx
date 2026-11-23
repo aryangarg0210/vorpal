@@ -5,7 +5,6 @@ import {
   Background,
   BackgroundVariant,
   Controls,
-  MiniMap,
   ReactFlow,
   type ColorMode,
   type Edge,
@@ -23,12 +22,18 @@ import "@xyflow/react/dist/style.css"
 import { Spinner } from "@/components/ui/spinner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { WorkflowGraph } from "@/features/flows/lib/types"
+import { CanvasDock } from "./canvas-dock"
+import { MinimapToggle } from "./minimap-toggle"
+import { WorkflowTitle } from "./workflow-title"
 import { edgeTypes, nodeTypes } from "./node-types"
 import { createSeedGraph } from "./example-graph"
 import { useConnectionRules } from "./use-connection-rules"
 
 type WorkflowCanvasProps = {
   graph: WorkflowGraph
+  workflowId: string
+  name: string
+  editable: boolean
 }
 
 /**
@@ -44,7 +49,7 @@ function readGraph(graph: WorkflowGraph) {
     : createSeedGraph()
 }
 
-function Canvas({ graph }: WorkflowCanvasProps) {
+function Canvas({ graph, workflowId, name, editable }: WorkflowCanvasProps) {
   // React Flow paints its own surface, so it has to be told which theme is
   // active or the canvas stays light while the rest of the app is dark. Before
   // next-themes resolves, "system" is the one value the server and the first
@@ -121,7 +126,9 @@ function Canvas({ graph }: WorkflowCanvasProps) {
     >
       <Background variant={BackgroundVariant.Dots} gap={16} size={1} />
       <Controls />
-      <MiniMap pannable zoomable />
+      <WorkflowTitle workflowId={workflowId} name={name} editable={editable} />
+      <MinimapToggle />
+      <CanvasDock />
       {/* Renders everyone else's pointer in canvas space, so cursors track the
           diagram through pan and zoom instead of floating over the viewport. */}
       <Cursors />
@@ -129,7 +136,7 @@ function Canvas({ graph }: WorkflowCanvasProps) {
   )
 }
 
-export function WorkflowCanvas({ graph }: WorkflowCanvasProps) {
+export function WorkflowCanvas(props: WorkflowCanvasProps) {
   return (
     // React Flow measures its own container, so the wrapper needs a resolved
     // height. `min-h-0` stops this flex child from being sized by its content
@@ -154,7 +161,7 @@ export function WorkflowCanvas({ graph }: WorkflowCanvasProps) {
             </div>
           }
         >
-          <Canvas graph={graph} />
+          <Canvas {...props} />
         </ClientSideSuspense>
       </TooltipProvider>
     </div>

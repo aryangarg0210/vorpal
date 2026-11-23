@@ -8,8 +8,10 @@ import {
   Film,
   Hash,
   Image as ImageIcon,
+  Layers,
   LogIn,
   LogOut,
+  Mic,
   MousePointerClick,
   Music,
   Paperclip,
@@ -77,6 +79,10 @@ export function Icon({ name, className }: IconProps) {
       return <Sparkles className={className} aria-hidden />
     case "mouse-pointer-click":
       return <MousePointerClick className={className} aria-hidden />
+    case "mic":
+      return <Mic className={className} aria-hidden />
+    case "layers":
+      return <Layers className={className} aria-hidden />
 
     // A node shipped ahead of its icon should still be usable, and a blank slot
     // in a row of icons reads as a layout bug rather than a missing asset.

@@ -109,26 +109,28 @@ export type NodeStatus = "stable" | "experimental" | "deprecated" | "hidden"
 /* Palette                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Top-level bands of the add-node menu. `label: null` renders the band's groups
- * without a header, which is how Input / Utility / LLM Call sit flush at the
- * top of the menu while IMAGE, VIDEO and AUDIO carry captions.
- */
+/** Top-level bands of the add-node menu. `label: null` renders no header. */
 export type PaletteSection = {
   id: string
   label: string | null
   order: number
+  icon?: string
 }
 
 export const PALETTE_SECTIONS: readonly PaletteSection[] = [
-  { id: "core", label: null, order: 0 },
-  { id: "image", label: "Image", order: 10 },
-  { id: "video", label: "Video", order: 20 },
-  { id: "audio", label: "Audio", order: 30 },
-  { id: "automation", label: "Automation", order: 40 },
+  { id: "image", label: "Image", order: 10, icon: "image" },
+  { id: "video", label: "Video", order: 20, icon: "video" },
+  { id: "audio", label: "Audio", order: 30, icon: "mic" },
+  {
+    id: "automation",
+    label: "Automation",
+    order: 40,
+    icon: "mouse-pointer-click",
+  },
+  { id: "core", label: "Others", order: 50, icon: "layers" },
   // Anything whose group is unknown lands here rather than vanishing from the
   // menu. A node the user cannot find is a worse failure than an untidy menu.
-  { id: "other", label: "Other", order: 100 },
+  { id: "other", label: "Uncategorised", order: 100, icon: "layers" },
 ]
 
 export const OTHER_SECTION_ID = "other"
