@@ -8,6 +8,7 @@ import type { ActionResult } from "../lib/types"
 import type { PortValue } from "../nodes/registries"
 import { getNodeRunValue, getRunTrace, listRunHistory } from "./history/service"
 import type { RunHistoryPage, RunTrace } from "./history/types"
+import { parseRunScope } from "./run-scope"
 import {
   cancelWorkflowRun,
   createRunsToken,
@@ -65,6 +66,7 @@ export async function runWorkflowAction(args: {
   workflowId: string
   graph: { nodes: unknown[]; edges: unknown[] }
   input?: Record<string, PortValue>
+  scope?: unknown
 }): Promise<ActionResult<StartRunResult>> {
   try {
     const { orgId, userId } = await requireActor()
@@ -76,6 +78,7 @@ export async function runWorkflowAction(args: {
       workflowId: args.workflowId,
       graph: args.graph,
       input: args.input,
+      scope: parseRunScope(args.scope),
     })
 
     // An unrunnable graph is a successful action with a failed result, not an

@@ -38,6 +38,11 @@ import {
   MAX_RUN_DISPATCHES,
 } from "@/features/flows/execution/limits"
 import { queueFor } from "@/features/flows/execution/queues"
+import {
+  parseRunScope,
+  planOptionsFor,
+  type RunScope,
+} from "@/features/flows/execution/run-scope"
 import { toPlannableGraph } from "@/features/flows/execution/snapshot"
 import { nodeRunTags } from "@/features/flows/execution/tags"
 import {
@@ -86,6 +91,9 @@ export type WorkflowRunPayload = {
   runCreatedAt: string
   /** Values for the Request node's fields, keyed by their public labels. */
   input?: Record<string, PortValue>
+  scope?: RunScope
+  /** Node id → outputs reused from an earlier run instead of executing it again. */
+  reusedOutputs?: Record<string, Record<PortId, PortValue>>
 }
 
 /**
@@ -155,7 +163,10 @@ export const workflowRunTask = task({
     // Planned again here rather than trusted from the caller. The Server Action
     // plans too, so the user gets an instant verdict, but that verdict came from
     // a client-supplied graph and this is the run that spends money.
-    const plan = planExecution(toPlannableGraph(graph))
+    const plan = planExecution(
+      toPlannableGraph(graph),
+      planOptionsFor(parseRunScope(payload.scope))
+    )
 
     if (!plan.runnable) {
       const errors = plan.issues
@@ -171,6 +182,12 @@ export const workflowRunTask = task({
       return { ok: false as const, issues: plan.issues }
     }
 
+    const reused = payload.reusedOutputs ?? {}
+    const executed = plan.nodes.filter((node) => !(node.id in reused))
+    const levels = plan.levels
+      .map((ids) => ids.filter((id) => !(id in reused)))
+      .filter((ids) => ids.length > 0)
+
     const byId = new Map(plan.nodes.map((node) => [node.id, node]))
     const incomingByNode = new Map<string, typeof plan.edges>()
     for (const edge of plan.edges) {
@@ -183,7 +200,7 @@ export const workflowRunTask = task({
 
     // Seeded before anything runs so a canvas opened mid-run paints every node
     // it is waiting on, rather than filling in as results arrive.
-    const steps: RunStep[] = plan.nodes.map((node) => ({
+    const steps: RunStep[] = executed.map((node) => ({
       nodeId: node.id,
       nodeType: node.type,
       label: node.resolved.label,
@@ -200,19 +217,22 @@ export const workflowRunTask = task({
     logger.log("Running workflow", {
       runId,
       workflowId,
-      nodes: plan.nodes.length,
-      levels: plan.levels.length,
+      nodes: executed.length,
+      levels: levels.length,
+      reused: Object.keys(reused).length,
     })
 
     /* --- walk the levels ------------------------------------------------- */
 
-    const outputs = new Map<string, Record<PortId, PortValue>>()
+    const outputs = new Map<string, Record<PortId, PortValue>>(
+      Object.entries(reused)
+    )
     // Shared across levels: a fan-out's width is only known once its inputs
     // exist, so the per-run ceiling can only be enforced as levels are reached.
     const budget = { dispatched: 0 }
 
     try {
-      for (const [level, nodeIds] of plan.levels.entries()) {
+      for (const [level, nodeIds] of levels.entries()) {
         const finished = await runLevel({
           level,
           nodeIds,

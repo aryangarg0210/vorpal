@@ -27,7 +27,13 @@ import { WorkflowError } from "../lib/errors"
 import "../nodes/definitions"
 import type { PortValue } from "../nodes/registries"
 import { MAX_DAILY_RUNS_PER_ORG, MAX_LIVE_RUNS_PER_ORG } from "./limits"
-import { planExecution, type PlanIssue } from "./plan"
+import { planExecution, type ExecutionPlan, type PlanIssue } from "./plan"
+import {
+  FULL_RUN,
+  RUN_SCOPE_METADATA_KEY,
+  planOptionsFor,
+  type RunScope,
+} from "./run-scope"
 import { snapshotGraph } from "./snapshot"
 import { workflowRunTags, workflowSubscriptionTag } from "./tags"
 import {
@@ -36,6 +42,7 @@ import {
   countOrgRuns,
   ensureGraphSnapshot,
   findLiveRunByTriggerId,
+  latestNodeOutputs,
   finishRun,
   stopPendingNodeRuns,
 } from "./trace-repository"
@@ -48,6 +55,7 @@ export type StartRunInput = {
   graph: { nodes: unknown[]; edges: unknown[] }
   /** Values for the Request node's fields, keyed by their public labels. */
   input?: Record<string, PortValue>
+  scope?: RunScope
 }
 
 export type StartRunResult =
@@ -76,13 +84,20 @@ export async function startWorkflowRun(
   input: StartRunInput
 ): Promise<StartRunResult> {
   const { orgId, userId, workflowId } = input
+  const scope = input.scope ?? FULL_RUN
 
-  const plan = planExecution(input.graph)
+  const plan = planExecution(input.graph, planOptionsFor(scope))
   if (!plan.runnable) {
     // Nothing is written and nothing is charged. The issues carry node and port
     // ids, so the canvas can mark the offending nodes rather than just toasting.
     return { ok: false, issues: plan.issues }
   }
+
+  const reused =
+    scope.kind === "node"
+      ? await reusableOutputs({ orgId, workflowId, plan, nodeId: scope.nodeId })
+      : undefined
+  if (reused && !reused.ok) return { ok: false, issues: [reused.issue] }
 
   await assertOrgQuota(orgId)
 
@@ -108,8 +123,11 @@ export async function startWorkflowRun(
         graphHash: snapshot.hash,
         runCreatedAt: createdAt.toISOString(),
         input: input.input,
+        scope,
+        reusedOutputs: reused?.outputs,
       },
       {
+        metadata: { [RUN_SCOPE_METADATA_KEY]: scope },
         tags: workflowRunTags({ orgId, workflowId, runId, userId }),
         // Our run id, so a retrigger of the same row can never produce two runs.
         // Scoped to the run rather than globally: pressing Run again is a new
@@ -139,6 +157,69 @@ export async function startWorkflowRun(
     triggerRunId: handle.id,
     publicAccessToken: await createRunsToken(workflowId),
   }
+}
+
+/**
+ * For a single-node re-run: the last successful outputs of every task-backed
+ * ancestor. Local ancestors such as the Request node are cheap and re-run.
+ */
+async function reusableOutputs(args: {
+  orgId: string
+  workflowId: string
+  plan: ExecutionPlan
+  nodeId: string
+}): Promise<
+  | { ok: true; outputs: Record<string, Record<string, PortValue>> }
+  | { ok: false; issue: PlanIssue }
+> {
+  const ancestors = args.plan.nodes.filter(
+    (node) => node.id !== args.nodeId && node.execution.runtime === "task"
+  )
+  const rows = await latestNodeOutputs({
+    orgId: args.orgId,
+    workflowId: args.workflowId,
+    nodeIds: ancestors.map((node) => node.id),
+  })
+  const byNode = new Map(rows.map((row) => [row.nodeId, row]))
+
+  const outputs: Record<string, Record<string, PortValue>> = {}
+  for (const node of ancestors) {
+    const row = byNode.get(node.id)
+    const label = node.resolved.label
+    if (!row?.outputs) {
+      return refuse(
+        node.id,
+        `${label} has no earlier result to reuse. Run the path instead.`
+      )
+    }
+    if (row.itemCount !== null || hasTruncatedValue(row.outputs)) {
+      return refuse(
+        node.id,
+        `${label}'s earlier result can't be reused. Run the path instead.`
+      )
+    }
+    outputs[node.id] = row.outputs as Record<string, PortValue>
+  }
+  return { ok: true, outputs }
+}
+
+function refuse(nodeId: string, message: string) {
+  return {
+    ok: false as const,
+    issue: {
+      code: "no-reusable-output" as const,
+      severity: "error" as const,
+      nodeId,
+      message,
+    },
+  }
+}
+
+function hasTruncatedValue(values: Record<string, unknown>): boolean {
+  return Object.values(values).some(
+    (value) =>
+      typeof value === "object" && value !== null && "__truncated" in value
+  )
 }
 
 /**
