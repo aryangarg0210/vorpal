@@ -1,16 +1,36 @@
 "use client"
 
 import { memo, useCallback, useMemo } from "react"
-import { useNodeConnections, type Node, type NodeProps } from "@xyflow/react"
-import { MoreHorizontal, Play, RotateCcw } from "lucide-react"
+import {
+  useNodeConnections,
+  useNodesData,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react"
+import { CircleAlert, MoreHorizontal, Play, RotateCcw } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import type {
+  NodeRunValues,
+  NodeValueSource,
+} from "@/features/flows/execution/node-values"
 import { useNodeIssue } from "@/features/flows/execution/ui/graph-validation"
-import { useNodeRunView } from "@/features/flows/execution/ui/run-provider"
+import {
+  useNodeRunValues,
+  useNodeRunView,
+} from "@/features/flows/execution/ui/run-provider"
+import {
+  useFullValue,
+  type FullValue,
+} from "@/features/flows/execution/ui/use-full-value"
 import { LLM_CHAT_NODE_TYPE } from "../../definitions/llm-chat"
+import { REQUEST_NODE_TYPE } from "../../definitions/request"
 import {
   isRunning,
   nodeRegistry,
+  type ControlDescriptor,
   resolveNode,
   type NodeInstanceData,
   type PortGroup,
@@ -49,6 +69,8 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
   // takes precedence over `data.run`, which is local-only and never written.
   const liveRun = useNodeRunView(id)
   const issue = useNodeIssue(id)
+  // What this node received and produced in the latest run, from its trace.
+  const runValues = useNodeRunValues(id)
 
   /**
    * The stored graph is an unvalidated jsonb blob, so a node saved before a
@@ -82,6 +104,20 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
       ),
     [connections]
   )
+  // Which upstream port feeds each wired input, so the row can show the value
+  // arriving there instead of whatever was typed before the wire went in.
+  const upstreamOf = useMemo(() => {
+    const map = new Map<PortId, Upstream>()
+    for (const connection of connections) {
+      if (connection.targetHandle && connection.sourceHandle) {
+        map.set(connection.targetHandle, {
+          nodeId: connection.source,
+          portId: connection.sourceHandle,
+        })
+      }
+    }
+    return map
+  }, [connections])
 
   // Resolution allocates per call and this runs for every node on every render
   // of the canvas, so memoising it is what keeps a hundred nodes cheap.
@@ -135,6 +171,20 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
     .filter((entry) => entry.ports.length > 0)
 
   const running = isRunning(resolved.run.state)
+  const runError =
+    resolved.run.state === "failed"
+      ? (liveRun?.error ?? "This step failed.")
+      : null
+
+  const renderInput = (port: ResolvedInputPort) => (
+    <InputRow
+      key={port.id}
+      port={port}
+      upstream={upstreamOf.get(port.id)}
+      runValues={runValues}
+      onCommit={handleCommit}
+    />
+  )
 
   return (
     <NodeShell
@@ -161,11 +211,21 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
         }
       />
 
-      <div className="py-1">
-        {ungrouped.map((port) => (
-          <InputRow key={port.id} port={port} onCommit={handleCommit} />
-        ))}
-      </div>
+      {runError ? (
+        <div className="px-3 pt-2">
+          {/* The validation outline says a run would be refused; this says why
+              the last one failed — a quota error, an empty reply — which is
+              otherwise only in the run panel. */}
+          <Alert variant="destructive" className="py-1.5" title={runError}>
+            <CircleAlert />
+            <AlertDescription className="line-clamp-3 text-xs break-words">
+              {runError}
+            </AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+
+      <div className="py-1">{ungrouped.map(renderInput)}</div>
 
       {groups.map(({ group, ports }) => (
         <NodeGroup
@@ -174,17 +234,13 @@ function LlmNodeImpl({ id, data, selected }: NodeProps<LlmNodeType>) {
           open={isGroupOpen(group, instance)}
           onOpenChange={(open) => actions.setGroupOpen(group.id, open)}
         >
-          <div className="pb-1">
-            {ports.map((port) => (
-              <InputRow key={port.id} port={port} onCommit={handleCommit} />
-            ))}
-          </div>
+          <div className="pb-1">{ports.map(renderInput)}</div>
         </NodeGroup>
       ))}
 
       <div className="border-t border-border py-1">
         {resolved.outputs.map((port) => (
-          <OutputRow key={port.id} port={port} />
+          <OutputRow key={port.id} port={port} runValues={runValues} />
         ))}
       </div>
     </NodeShell>
@@ -206,27 +262,114 @@ function isGroupOpen(group: PortGroup, instance: NodeInstanceData): boolean {
 
 function noop() {}
 
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === ""
+}
+
+function sourcesOf(
+  source: NodeValueSource | undefined
+): readonly NodeValueSource[] | undefined {
+  return source ? [source] : undefined
+}
+
+/** The placeholder that explains a value still on its way, or not coming. */
+function statusPlaceholder(full: FullValue): string | undefined {
+  if (full.status === "loading") return "Loading the full value…"
+  if (full.status === "error") return full.error
+  return undefined
+}
+
+/**
+ * A run value shaped for a text box. A fan-out produces a list — one reply per
+ * image — and a textarea renders anything that is not a string as empty, so
+ * the list is numbered into one block of text instead.
+ */
+function displayable(
+  value: unknown,
+  control: ControlDescriptor | null
+): PortValue {
+  const textual = control?.kind === "textarea" || control?.kind === "text"
+  if (!textual || typeof value === "string") return value as PortValue
+  if (
+    Array.isArray(value) &&
+    value.every((entry) => typeof entry !== "object" || entry === null)
+  ) {
+    return value
+      .map((entry, index) => `[${index + 1}] ${entry ?? "—"}`)
+      .join("\n\n")
+  }
+  return JSON.stringify(value, null, 2)
+}
+
+type Upstream = { nodeId: string; portId: PortId }
+
 type InputRowProps = {
   port: ResolvedInputPort
+  upstream: Upstream | undefined
+  runValues: NodeRunValues | undefined
   onCommit: (portId: PortId, value: PortValue) => void
 }
 
-function InputRowImpl({ port, onCommit }: InputRowProps) {
+function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
   const commit = useCallback(
     (value: PortValue) => onCommit(port.id, value),
     [onCommit, port.id]
   )
 
+  const wired = port.binding === "wired"
+
+  // A Request field's value is already in the document, so it can be shown
+  // before anything runs. Anything computed only exists once it has run.
+  const upstreamNode = useNodesData<Node<NodeInstanceData>>(
+    upstream?.nodeId ?? ""
+  )
+  const fromRequest =
+    wired && upstream && upstreamNode?.data?.type === REQUEST_NODE_TYPE
+      ? upstreamNode.data.values?.[upstream.portId]
+      : undefined
+  const hasRequestValue = !isEmpty(fromRequest)
+
+  const lastRun = useFullValue(
+    wired && !hasRequestValue ? runValues?.inputs[port.id] : undefined,
+    sourcesOf(runValues?.inputSources[port.id]),
+    "inputs",
+    port.id
+  )
+  const lastRunValue = lastRun.status === "ready" ? lastRun.value : undefined
+
+  let value: PortValue | undefined = port.value
+  let hint: string | undefined
+  if (wired) {
+    // Never the stored manual value: the run ignores it once a wire lands, so
+    // showing it would put words in the box the model never sees.
+    if (hasRequestValue) {
+      value = fromRequest
+      hint = "From Request"
+    } else if (!isEmpty(lastRunValue)) {
+      value = displayable(lastRunValue, port.control)
+      hint = "From last run"
+    } else {
+      value = undefined
+    }
+  }
+
   // A wired port's editor is disabled, so `connectedPlaceholder` is the only
   // text the user reads on that row — swap it in rather than leaving the
   // "Enter your prompt…" invitation under a control nobody can type into.
+  const status = statusPlaceholder(lastRun)
   const control = useMemo(() => {
     if (port.control === null) return null
-    if (port.binding !== "wired" || !port.control.connectedPlaceholder) {
-      return port.control
+    if (!wired) return port.control
+    if (status) {
+      return {
+        ...port.control,
+        placeholder: status,
+        connectedPlaceholder: status,
+      }
     }
+    if (!port.control.connectedPlaceholder) return port.control
     return { ...port.control, placeholder: port.control.connectedPlaceholder }
-  }, [port.control, port.binding])
+  }, [port.control, wired, status])
 
   return (
     <PortRow
@@ -236,8 +379,9 @@ function InputRowImpl({ port, onCommit }: InputRowProps) {
       description={port.tooltip ?? port.description}
       direction="input"
       control={control}
-      value={port.value}
+      value={value}
       readOnly={!port.editable}
+      hint={hint}
       onCommit={commit}
       showHandle={port.connectable}
     />
@@ -246,7 +390,26 @@ function InputRowImpl({ port, onCommit }: InputRowProps) {
 
 const InputRow = memo(InputRowImpl)
 
-function OutputRowImpl({ port }: { port: ResolvedOutputPort }) {
+function OutputRowImpl({
+  port,
+  runValues,
+}: {
+  port: ResolvedOutputPort
+  runValues: NodeRunValues | undefined
+}) {
+  // The latest run's value, read from its trace — `data.outputs` is never
+  // written, because run results stay out of the shared document.
+  const full = useFullValue(
+    runValues?.outputs[port.id],
+    runValues?.outputSources[port.id],
+    "outputs",
+    port.id
+  )
+  const value =
+    full.status === "ready" && !isEmpty(full.value)
+      ? displayable(full.value, port.preview ?? null)
+      : port.value
+
   /**
    * A preview renders disabled, because an output is produced rather than typed
    * into — but the controls read `disabled` as "this port is wired", and the
@@ -258,14 +421,13 @@ function OutputRowImpl({ port }: { port: ResolvedOutputPort }) {
    * doing it here keeps that refactor out of a node's way until a second node
    * needs it.
    */
+  const status = statusPlaceholder(full)
   const control = useMemo(() => {
     if (!port.preview) return null
-    return {
-      ...port.preview,
-      connectedPlaceholder:
-        port.preview.connectedPlaceholder ?? port.preview.placeholder,
-    }
-  }, [port.preview])
+    const placeholder =
+      status ?? port.preview.connectedPlaceholder ?? port.preview.placeholder
+    return { ...port.preview, placeholder, connectedPlaceholder: placeholder }
+  }, [port.preview, status])
 
   return (
     <PortRow
@@ -275,7 +437,7 @@ function OutputRowImpl({ port }: { port: ResolvedOutputPort }) {
       description={port.tooltip ?? port.description}
       direction="output"
       control={control}
-      value={port.value}
+      value={value}
       readOnly
       // Required by the row, and unreachable: the control is disabled.
       onCommit={noop}

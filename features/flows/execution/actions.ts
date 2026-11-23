@@ -6,7 +6,7 @@ import { WorkflowError } from "../lib/errors"
 import { assertWorkflowOwned } from "../lib/service"
 import type { ActionResult } from "../lib/types"
 import type { PortValue } from "../nodes/registries"
-import { getRunTrace, listRunHistory } from "./history/service"
+import { getNodeRunValue, getRunTrace, listRunHistory } from "./history/service"
 import type { RunHistoryPage, RunTrace } from "./history/types"
 import {
   cancelWorkflowRun,
@@ -134,6 +134,30 @@ export async function getRunTraceAction(args: {
     const { orgId } = await requireActor()
     await assertWorkflowOwned(args.workflowId, orgId)
     return { ok: true, data: await getRunTrace({ orgId, ...args }) }
+  } catch (error) {
+    return failure(error)
+  }
+}
+
+/**
+ * One port's full value from one node execution, for a value the trace
+ * truncated. The node row is looked up inside the run, which is looked up
+ * inside the session's org — the browser never names a Trigger.dev run.
+ */
+export async function getNodeRunValueAction(args: {
+  workflowId: string
+  runId: string
+  nodeRunId: string
+  side: "inputs" | "outputs"
+  portId: string
+}): Promise<ActionResult<unknown>> {
+  try {
+    const { orgId } = await requireActor()
+    await assertWorkflowOwned(args.workflowId, orgId)
+    if (args.side !== "inputs" && args.side !== "outputs") {
+      throw new WorkflowError("validation", "Unknown value side.")
+    }
+    return { ok: true, data: await getNodeRunValue({ orgId, ...args }) }
   } catch (error) {
     return failure(error)
   }

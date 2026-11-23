@@ -16,8 +16,13 @@ import {
   TAG_PREFIX,
   workflowSubscriptionTag,
 } from "@/features/flows/execution/tags"
+import {
+  nodeValuesOf,
+  type NodeRunValues,
+} from "@/features/flows/execution/node-values"
 import type { NodeRunState } from "@/features/flows/nodes/registries"
 import type { RunStep, workflowRunTask } from "@/trigger/workflow-run"
+import { useRunTrace } from "./run-panel/use-run-data"
 
 /**
  * One realtime subscription per open canvas, shared by everything that paints
@@ -44,6 +49,8 @@ type RunsContextValue = {
   nodeStates: ReadonlyMap<string, NodeRunView>
   /** What the latest run's Response node collected; see `LatestResponse`. */
   latestResponse: LatestResponse
+  /** Per-node inputs and outputs of the latest run, from its stored trace. */
+  nodeValues: ReadonlyMap<string, NodeRunValues>
   /** Swaps in a fresher token, e.g. the one a successful Run hands back. */
   replaceToken: (token: string) => void
   error?: Error
@@ -61,6 +68,8 @@ const RUN_WINDOW = "1d"
  * than dropping its subscription mid-run.
  */
 const TOKEN_REFRESH_MS = 45 * 60 * 1000
+
+const NO_NODE_VALUES: ReadonlyMap<string, NodeRunValues> = new Map()
 
 const RunsContext = createContext<RunsContextValue | null>(null)
 
@@ -111,6 +120,30 @@ export function WorkflowRunsProvider({
   const nodeStates = useMemo(() => nodeStatesOf(latest), [latest])
   const latestResponse = useMemo(() => responseOf(latest), [latest])
 
+  // Values are not on the socket — metadata is capped and re-sent whole on
+  // every change — so they are read from the trace rows instead. The key moves
+  // whenever a node changes state, and the rows are written before the step
+  // is published, so each refetch finds what the socket just announced.
+  const latestDbRunId = latest ? (dbRunIdOf(latest) ?? null) : null
+  const stepsKey = useMemo(
+    () =>
+      latest
+        ? `${latest.status}|${stepsOf(latest)
+            .map((step) => `${step.nodeId}:${step.state}`)
+            .join("|")}`
+        : "",
+    [latest]
+  )
+  const trace = useRunTrace(workflowId, latestDbRunId, stepsKey)
+  const loadedTrace = "trace" in trace ? trace.trace : undefined
+  const nodeValues = useMemo(
+    () =>
+      loadedTrace && loadedTrace.run.id === latestDbRunId
+        ? nodeValuesOf(loadedTrace)
+        : NO_NODE_VALUES,
+    [loadedTrace, latestDbRunId]
+  )
+
   const replaceToken = useCallback((token: string) => setAccessToken(token), [])
 
   const value = useMemo<RunsContextValue>(
@@ -119,6 +152,7 @@ export function WorkflowRunsProvider({
       runs: orchestratorRuns,
       nodeStates,
       latestResponse,
+      nodeValues,
       replaceToken,
       error,
     }),
@@ -127,6 +161,7 @@ export function WorkflowRunsProvider({
       orchestratorRuns,
       nodeStates,
       latestResponse,
+      nodeValues,
       replaceToken,
       error,
     ]
@@ -296,6 +331,19 @@ function responseOf(run: WorkflowRun | undefined): LatestResponse {
  */
 export function useLatestResponse(): LatestResponse {
   return useContext(RunsContext)?.latestResponse ?? NO_RESPONSE
+}
+
+/**
+ * What one node received and produced in the latest run, or `undefined` before
+ * it has run. Safe outside the provider, like `useNodeRunView`.
+ */
+export function useNodeRunValues(nodeId: string): NodeRunValues | undefined {
+  return useContext(RunsContext)?.nodeValues.get(nodeId)
+}
+
+/** The workflow open on this canvas, or `undefined` outside the provider. */
+export function useRunsWorkflowId(): string | undefined {
+  return useContext(RunsContext)?.workflowId
 }
 
 /** The workflow these runs belong to, and a way to adopt a fresher token. */
