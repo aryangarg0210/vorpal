@@ -42,7 +42,7 @@ import {
  */
 export type NodeTypeId = string
 
-const NODE_TYPE_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
+const NODE_TYPE_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
 
 /* -------------------------------------------------------------------------- */
 /* Variants                                                                   */

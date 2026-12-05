@@ -80,6 +80,7 @@ import type { NodeRunPayload } from "./nodes/node-task"
 // result types off. Every task built by `defineNodeTask` shares one payload and
 // one output shape, so any of them describes all of them.
 import { llmGeminiChatTask } from "./nodes/llm"
+import type { mediaAiTask, mediaImageTask } from "./nodes/media"
 
 export type WorkflowRunPayload = {
   /** The `workflow_runs` row this run reports into, created before triggering. */
@@ -627,7 +628,9 @@ async function runLevel(
     const chunkDispatches = dispatches.slice(offset, offset + MAX_BATCH_ITEMS)
 
     const { runs } = await withBatchBackoff(() =>
-      batch.triggerAndWait<typeof llmGeminiChatTask>(chunk)
+      batch.triggerAndWait<
+        typeof llmGeminiChatTask | typeof mediaImageTask | typeof mediaAiTask
+      >(chunk)
     )
 
     runs.forEach((run, index) => {

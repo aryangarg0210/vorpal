@@ -146,6 +146,7 @@ export type NodeExecutionOutput = {
   outputs: Record<PortId, PortValue>
   /** Reported by the task once the provider bills it, replacing the estimate. */
   costUsd?: number
+  costUsdMicros?: number
   /** Surfaced in the run drawer; never shown on the node itself. */
   logs?: readonly string[]
 }

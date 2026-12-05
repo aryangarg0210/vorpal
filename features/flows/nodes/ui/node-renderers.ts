@@ -1,5 +1,10 @@
 import type { NodeTypes } from "@xyflow/react"
 
+import { IMAGE_BG_REMOVE_NODE_TYPE } from "../definitions/image-bg-remove"
+import { IMAGE_CROP_NODE_TYPE } from "../definitions/image-crop"
+import { IMAGE_ENHANCE_NODE_TYPE } from "../definitions/image-enhance"
+import { IMAGE_FACE_DETECT_NODE_TYPE } from "../definitions/image-face-detect"
+import { IMAGE_UPSCALE_NODE_TYPE } from "../definitions/image-upscale"
 import { LLM_CHAT_NODE_TYPE } from "../definitions/llm-chat"
 import { REQUEST_NODE_TYPE } from "../definitions/request"
 import { RESPONSE_NODE_TYPE } from "../definitions/response"
@@ -22,5 +27,10 @@ import { ResponseNode } from "./response/response-node"
 export const nodeRenderers: NodeTypes = {
   [REQUEST_NODE_TYPE]: RequestNode,
   [LLM_CHAT_NODE_TYPE]: LlmNode,
+  [IMAGE_CROP_NODE_TYPE]: LlmNode,
+  [IMAGE_ENHANCE_NODE_TYPE]: LlmNode,
+  [IMAGE_UPSCALE_NODE_TYPE]: LlmNode,
+  [IMAGE_BG_REMOVE_NODE_TYPE]: LlmNode,
+  [IMAGE_FACE_DETECT_NODE_TYPE]: LlmNode,
   [RESPONSE_NODE_TYPE]: ResponseNode,
 }

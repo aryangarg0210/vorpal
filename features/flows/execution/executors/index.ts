@@ -10,6 +10,7 @@
  */
 
 import "./llm-chat"
+import "./media"
 
 export {
   ExecutorError,
