@@ -1,3 +1,6 @@
+import { createHmac } from "node:crypto"
+
+import { ApiError, HTTPError } from "@transloadit/node"
 import { describe, expect, it, vi } from "vitest"
 
 import { config } from "@/configs/config"
@@ -5,6 +8,12 @@ import type { AssetRow } from "@/lib/storage/asset-repository"
 import type { ObjectStoragePort, PutStreamInput } from "@/lib/storage/port"
 import { MAX_UPLOAD_BYTES } from "@/lib/storage/validation"
 
+import {
+  createTransloaditAdapter,
+  verifyTransloaditSignature,
+  type TransloaditAssemblyLike,
+  type TransloaditClientLike,
+} from "./adapters/transloadit"
 import { ingestExternalMedia } from "./ingest"
 import { processMedia } from "./router"
 import {
@@ -803,5 +812,676 @@ describe("config.transloadit and config.media", () => {
     } finally {
       process.env = originalEnv
     }
+  })
+})
+
+function makeFakeTransloaditClient(
+  handler: (
+    options: Parameters<TransloaditClientLike["createAssembly"]>[0]
+  ) => Promise<TransloaditAssemblyLike>
+): {
+  client: TransloaditClientLike
+  calls: Array<Parameters<TransloaditClientLike["createAssembly"]>[0]>
+} {
+  const calls: Array<Parameters<TransloaditClientLike["createAssembly"]>[0]> = []
+  return {
+    client: {
+      async createAssembly(options) {
+        calls.push(options)
+        return handler(options)
+      },
+    },
+    calls,
+  }
+}
+
+describe("createTransloaditAdapter", () => {
+  it("reports honest supports() coverage for implemented operations", () => {
+    const { storage } = createInMemoryStorage()
+    const { client } = makeFakeTransloaditClient(async () => ({
+      assembly_id: "asm_0",
+      ok: "ASSEMBLY_COMPLETED",
+    }))
+    const adapter = createTransloaditAdapter({ client, storage })
+
+    expect(adapter.name).toBe("transloadit")
+    expect(adapter.supports("image.crop")).toBe(true)
+    expect(adapter.supports("image.resize")).toBe(true)
+    expect(adapter.supports("image.enhance")).toBe(true)
+    expect(adapter.supports("image.upscale")).toBe(true)
+    expect(adapter.supports("image.bg_remove")).toBe(true)
+    expect(adapter.supports("image.face_detect")).toBe(true)
+    expect(adapter.supports("video.thumbnail")).toBe(true)
+  })
+
+  it("builds /http/import + robot steps and ingests result in free-tier mode", async () => {
+    const { storage, putCalls } = createInMemoryStorage()
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        workflowId: input.workflowId ?? null,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "r2",
+      })
+    )
+
+    const { client, calls } = makeFakeTransloaditClient(async () => ({
+      assembly_id: "asm_enhance_1",
+      ok: "ASSEMBLY_COMPLETED",
+      results: {
+        enhanced: [
+          {
+            name: "enhanced.png",
+            mime: "image/png",
+            size: 12,
+            ssl_url: "https://api.transloadit.com/results/enhanced.png",
+            meta: {
+              width: 800,
+              height: 600,
+              billed_charge_usd: 0.0025,
+            },
+          },
+        ],
+      },
+    }))
+
+    const ingestSpy = vi.fn(async (input, deps) => {
+      const payload = new Uint8Array([1, 2, 3, 4])
+      return ingestExternalMedia(input, {
+        ...deps,
+        fetch: async () =>
+          new Response(streamFromChunks([payload]), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "content-length": String(payload.byteLength),
+            },
+          }),
+      })
+    })
+
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      ingest: ingestSpy,
+      insertDerivedAsset,
+      generateId: () => "0194b1a0-0000-7000-8000-000000000101",
+    })
+
+    const result = await adapter.process(
+      makeMediaRequest({
+        operation: {
+          kind: "image.enhance",
+          preset: "vivid",
+          sharpness: 3,
+        },
+      })
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.waitForCompletion).toBe(true)
+    expect(calls[0]!.expectedUploads).toBe(0)
+    expect(calls[0]!.params?.steps).toEqual({
+      imported: {
+        robot: "/http/import",
+        url: "https://r2.example.test/source.png",
+        fail_fast: true,
+      },
+      enhanced: {
+        robot: "/image/enhance",
+        use: "imported",
+        enhance: "auto",
+        preset: "vivid",
+        sharpen: 3,
+      },
+    })
+
+    expect(ingestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://api.transloadit.com/results/enhanced.png",
+        orgId: "org_1",
+        workflowId: "wf_1",
+        runId: "run_1",
+        nodeRunId: "nr_1",
+        provider: "transloadit",
+        width: 800,
+        height: 600,
+      }),
+      expect.objectContaining({
+        storage,
+        insertDerivedAsset,
+      })
+    )
+    expect(putCalls).toHaveLength(1)
+    expect(result).toEqual({
+      asset: {
+        id: "0194b1a0-0000-7000-8000-000000000101",
+        url: "https://r2.example.test/orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000101.png?sig=read&ttl=7200",
+        mimeType: "image/png",
+        name: "enhanced.png",
+        bytes: 4,
+        width: 800,
+        height: 600,
+        durationMs: undefined,
+        thumbnailUrl:
+          "https://r2.example.test/orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000101.png?sig=read&ttl=7200",
+      },
+      costUsdMicros: 2500,
+      provider: "transloadit",
+    })
+  })
+
+  it("constructs expected robot steps for image.crop, image.resize, image.upscale, image.bg_remove, and image.face_detect", async () => {
+    const { storage } = createInMemoryStorage()
+    const { client, calls } = makeFakeTransloaditClient(async (opts) => {
+      const steps = opts.params?.steps ?? {}
+      if ("faces_detected" in steps) {
+        return {
+          assembly_id: "asm_faces",
+          ok: "ASSEMBLY_COMPLETED",
+          results: {
+            faces_detected: [
+              {
+                name: "source.png",
+                mime: "image/png",
+                size: 1024,
+                meta: {
+                  billed_charge_usd: 0.001,
+                  faces: [{ x1: 10, y1: 20, x2: 60, y2: 70, width: 50, height: 50, confidence: 0.99 }],
+                },
+              },
+            ],
+          },
+        }
+      }
+      const stepName = Object.keys(steps).find((k) => k !== "imported")!
+      return {
+        assembly_id: `asm_${stepName}`,
+        ok: "ASSEMBLY_COMPLETED",
+        results: {
+          [stepName]: [
+            {
+              name: `${stepName}.png`,
+              mime: "image/png",
+              size: 4,
+              ssl_url: `https://api.transloadit.com/results/${stepName}.png`,
+            },
+          ],
+        },
+      }
+    })
+
+    const ingestSpy = vi.fn(async (input) => ({
+      id: "ingested_1",
+      url: "https://r2.example.test/ingested.png",
+      mimeType: input.mimeType ?? "image/png",
+      bytes: input.bytes ?? 4,
+    }))
+
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      ingest: ingestSpy,
+    })
+
+    await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.crop", x: 10, y: 20, width: 100, height: 80 },
+      })
+    )
+    await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.resize", width: 300, height: 200, fit: "cover" },
+      })
+    )
+    await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.upscale", scale: 4 },
+      })
+    )
+    await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.bg_remove" },
+      })
+    )
+    const faceResult = await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.face_detect", minConfidence: 0.85 },
+      })
+    )
+
+    expect(calls[0]!.params?.steps).toMatchObject({
+      cropped: {
+        robot: "/image/resize",
+        use: "imported",
+        crop: { x1: 10, y1: 20, x2: 110, y2: 100 },
+      },
+    })
+    expect(calls[1]!.params?.steps).toMatchObject({
+      resized: {
+        robot: "/image/resize",
+        use: "imported",
+        width: 300,
+        height: 200,
+        resize_strategy: "fillcrop",
+      },
+    })
+    expect(calls[2]!.params?.steps).toMatchObject({
+      upscaled: {
+        robot: "/image/upscale",
+        use: "imported",
+        scale: 4,
+      },
+    })
+    expect(calls[3]!.params?.steps).toMatchObject({
+      bg_removed: {
+        robot: "/image/bgremove",
+        use: "imported",
+      },
+    })
+    expect(calls[4]!.params?.steps).toMatchObject({
+      faces_detected: {
+        robot: "/image/facedetect",
+        use: "imported",
+        crop: false,
+        min_confidence: 0.85,
+      },
+    })
+
+    expect(ingestSpy).toHaveBeenCalledTimes(4)
+    expect(faceResult).toEqual({
+      provider: "transloadit",
+      costUsdMicros: 1000,
+      data: {
+        faces: [
+          {
+            x1: 10,
+            y1: 20,
+            x2: 60,
+            y2: 70,
+            width: 50,
+            height: 50,
+            confidence: 0.99,
+          },
+        ],
+      },
+    })
+  })
+
+  it("appends /cloudflare/store and skips ingest copy-back when exportCredentials is set", async () => {
+    const { storage, putCalls } = createInMemoryStorage()
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        workflowId: input.workflowId ?? null,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "r2",
+      })
+    )
+    const ingestSpy = vi.fn()
+
+    const { client, calls } = makeFakeTransloaditClient(async () => ({
+      assembly_id: "asm_store_1",
+      ok: "ASSEMBLY_COMPLETED",
+      results: {
+        upscaled: [
+          {
+            name: "upscaled.png",
+            mime: "image/png",
+            size: 4096,
+            meta: { width: 2048, height: 2048, billed_charge_usd: 0.01 },
+          },
+        ],
+        stored: [
+          {
+            name: "0194b1a0-0000-7000-8000-000000000202.png",
+            mime: "image/png",
+            size: 4096,
+          },
+        ],
+      },
+    }))
+
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      ingest: ingestSpy,
+      insertDerivedAsset,
+      exportCredentials: "r2_prod_creds",
+      generateId: () => "0194b1a0-0000-7000-8000-000000000202",
+    })
+
+    const result = await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.upscale", scale: 2 },
+      })
+    )
+
+    expect(ingestSpy).not.toHaveBeenCalled()
+    expect(putCalls).toHaveLength(0)
+    expect(calls[0]!.params?.steps).toEqual({
+      imported: {
+        robot: "/http/import",
+        url: "https://r2.example.test/source.png",
+        fail_fast: true,
+      },
+      upscaled: {
+        robot: "/image/upscale",
+        use: "imported",
+        scale: 2,
+      },
+      stored: {
+        robot: "/cloudflare/store",
+        use: "upscaled",
+        credentials: "r2_prod_creds",
+        path: "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000202.png",
+      },
+    })
+    expect(insertDerivedAsset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "0194b1a0-0000-7000-8000-000000000202",
+        orgId: "org_1",
+        workflowId: "wf_1",
+        bucketKey:
+          "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000202.png",
+        mimeType: "image/png",
+        bytes: 4096,
+        width: 2048,
+        height: 2048,
+        provider: "transloadit",
+      })
+    )
+    expect(result).toEqual({
+      asset: {
+        id: "0194b1a0-0000-7000-8000-000000000202",
+        url: "https://r2.example.test/orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000202.png?sig=read&ttl=7200",
+        mimeType: "image/png",
+        name: "upscaled.png",
+        bytes: 4096,
+        width: 2048,
+        height: 2048,
+        durationMs: undefined,
+        thumbnailUrl:
+          "https://r2.example.test/orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000202.png?sig=read&ttl=7200",
+      },
+      costUsdMicros: 10000,
+      provider: "transloadit",
+    })
+  })
+
+  it("maps Transloadit 4xx, INVALID_FILE_META_DATA, ASSEMBLY_CANCELED, quota, 429, and 5xx errors", async () => {
+    const { storage } = createInMemoryStorage()
+
+    const makeApiErrorWithStatus = (
+      statusCode: number,
+      errorCode: string,
+      message = "error"
+    ) => {
+      const httpError = Object.assign(new Error(`HTTP ${statusCode}`), {
+        response: { statusCode, body: { error: errorCode, message } },
+      })
+      Object.setPrototypeOf(httpError, HTTPError.prototype)
+      return new ApiError({
+        cause: httpError as HTTPError,
+        body: { error: errorCode, message },
+      })
+    }
+
+    const scenarios: Array<{
+      label: string
+      run: () => Promise<TransloaditAssemblyLike>
+      expected: { code: string; retryable: boolean }
+    }> = [
+      {
+        label: "INVALID_FILE_META_DATA in assembly status",
+        run: async () => ({
+          assembly_id: "asm_err_1",
+          error: "INVALID_FILE_META_DATA",
+          message: "Could not read image metadata",
+        }),
+        expected: { code: "invalid_input", retryable: false },
+      },
+      {
+        label: "ASSEMBLY_CANCELED in assembly status",
+        run: async () => ({
+          assembly_id: "asm_err_2",
+          ok: "ASSEMBLY_CANCELED",
+          message: "Assembly was canceled",
+        }),
+        expected: { code: "invalid_input", retryable: false },
+      },
+      {
+        label: "HTTP 400 validation error",
+        run: async () => {
+          throw makeApiErrorWithStatus(400, "IMAGE_RESIZE_VALIDATION")
+        },
+        expected: { code: "invalid_input", retryable: false },
+      },
+      {
+        label: "HTTP 402 quota error",
+        run: async () => {
+          throw makeApiErrorWithStatus(402, "PLAN_LIMIT_EXCEEDED")
+        },
+        expected: { code: "quota_exceeded", retryable: false },
+      },
+      {
+        label: "OVER_QUOTA code",
+        run: async () => {
+          throw new ApiError({ body: { error: "OVER_QUOTA", message: "Quota exhausted" } })
+        },
+        expected: { code: "quota_exceeded", retryable: false },
+      },
+      {
+        label: "HTTP 429 rate limit",
+        run: async () => {
+          throw makeApiErrorWithStatus(429, "RATE_LIMIT_REACHED")
+        },
+        expected: { code: "upstream", retryable: true },
+      },
+      {
+        label: "HTTP 503 service unavailable",
+        run: async () => {
+          throw makeApiErrorWithStatus(503, "SERVER_503")
+        },
+        expected: { code: "provider_unavailable", retryable: true },
+      },
+      {
+        label: "HTTP 500 upstream error",
+        run: async () => {
+          throw makeApiErrorWithStatus(500, "SERVER_500")
+        },
+        expected: { code: "upstream", retryable: true },
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      const { client } = makeFakeTransloaditClient(scenario.run)
+      const adapter = createTransloaditAdapter({ client, storage })
+
+      await expect(
+        adapter.process(
+          makeMediaRequest({ operation: { kind: "image.bg_remove" } })
+        ),
+        scenario.label
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        ...scenario.expected,
+      })
+    }
+  })
+
+  it("chains /image/resize tone adjustments for image.enhance, handles video.thumbnail, skips /cloudflare/store on face_detect, and propagates AbortError", async () => {
+    const { storage, deletedBatches } = createInMemoryStorage()
+    const { client, calls } = makeFakeTransloaditClient(async (opts) => {
+      const steps = opts.params?.steps ?? {}
+      if ("faces_detected" in steps) {
+        return {
+          assembly_id: "asm_faces_paid",
+          ok: "ASSEMBLY_COMPLETED",
+          uploads: [{ meta: { faces: [{ x1: 1, y1: 2, x2: 11, y2: 12, width: 10, height: 10 }] } }],
+        }
+      }
+      if ("thumbnailed" in steps) {
+        return {
+          assembly_id: "asm_thumb",
+          ok: "ASSEMBLY_COMPLETED",
+          results: {
+            thumbnailed: [
+              { name: "thumb.png", mime: "image/png", size: 512, ssl_url: "https://api.transloadit.com/results/thumb.png" },
+            ],
+          },
+        }
+      }
+      return {
+        assembly_id: "asm_adj",
+        ok: "ASSEMBLY_COMPLETED",
+        results: {
+          adjusted: [
+            { name: "adjusted.png", mime: "image/png", size: 128 },
+          ],
+        },
+      }
+    })
+
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      exportCredentials: "r2_creds",
+      insertDerivedAsset: async () => {
+        throw new Error("db insert failed")
+      },
+      generateId: () => "0194b1a0-0000-7000-8000-000000000303",
+    })
+
+    await expect(
+      adapter.process(
+        makeMediaRequest({
+          operation: {
+            kind: "image.enhance",
+            preset: "cinematic",
+            brightness: 1.1,
+            contrast: 1.05,
+            saturation: 0.9,
+          },
+        })
+      )
+    ).rejects.toThrow("db insert failed")
+
+    expect(calls[0]!.params?.steps).toMatchObject({
+      enhanced: {
+        robot: "/image/enhance",
+        use: "imported",
+        enhance: "auto",
+        preset: "cinematic",
+      },
+      adjusted: {
+        robot: "/image/resize",
+        use: "enhanced",
+        brightness: 1.1,
+        contrast: 1.05,
+        saturation: 0.9,
+      },
+      stored: {
+        robot: "/cloudflare/store",
+        use: "adjusted",
+        credentials: "r2_creds",
+      },
+    })
+    expect(deletedBatches).toEqual([
+      [
+        "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000303.png",
+      ],
+    ])
+
+    const faceRes = await adapter.process(
+      makeMediaRequest({ operation: { kind: "image.face_detect" } })
+    )
+    expect("stored" in (calls[1]!.params?.steps ?? {})).toBe(false)
+    expect(faceRes.data).toEqual({
+      faces: [{ x1: 1, y1: 2, x2: 11, y2: 12, width: 10, height: 10 }],
+    })
+
+    const freeIngest = vi.fn(async (input) => ({
+      id: "thumb_1",
+      url: "https://r2.example.test/thumb_1.png",
+      mimeType: input.mimeType ?? "image/png",
+      bytes: input.bytes ?? 512,
+    }))
+    const freeAdapter = createTransloaditAdapter({
+      client,
+      storage,
+      ingest: freeIngest,
+    })
+    await freeAdapter.process(
+      makeMediaRequest({
+        asset: {
+          id: "vid_1",
+          url: "https://r2.example.test/clip.mp4",
+          mimeType: "video/mp4",
+          bytes: 2048,
+        },
+        operation: { kind: "video.thumbnail", offsetSec: 2.5 },
+      })
+    )
+    expect(calls[2]!.params?.steps).toMatchObject({
+      thumbnailed: {
+        robot: "/video/thumbs",
+        use: "imported",
+        offsets: [2.5],
+        smart: false,
+        format: "png",
+      },
+    })
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      freeAdapter.process(makeMediaRequest({ abortSignal: controller.signal }))
+    ).rejects.toMatchObject({ name: "AbortError" })
+
+    const noCredsAdapter = createTransloaditAdapter({
+      storage,
+      authKey: "",
+      authSecret: "",
+    })
+    await expect(
+      noCredsAdapter.process(makeMediaRequest())
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "provider_unavailable",
+      retryable: false,
+    })
+  })
+})
+
+describe("verifyTransloaditSignature", () => {
+  it("verifies valid sha256:, sha256=, and raw hex HMAC-SHA256 signatures and rejects invalid ones", () => {
+    const secret = "super-secret-webhook-key"
+    const body = JSON.stringify({ assembly_id: "asm_123", ok: "ASSEMBLY_COMPLETED" })
+    const hex = createHmac("sha256", secret).update(body, "utf8").digest("hex")
+
+    expect(verifyTransloaditSignature(body, `sha256:${hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `sha256=${hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, hex, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `SHA256:${hex.toUpperCase()}`, secret)).toBe(true)
+
+    expect(verifyTransloaditSignature(body, `sha256:${hex}`, "")).toBe(false)
+    expect(verifyTransloaditSignature(body, "", secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, "sha256:not-hex!", secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha256:${hex.slice(0, 62)}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha256:${"0".repeat(64)}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(`${body} `, `sha256:${hex}`, secret)).toBe(false)
   })
 })
