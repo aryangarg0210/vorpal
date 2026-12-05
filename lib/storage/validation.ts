@@ -5,6 +5,7 @@ export const DEFAULT_ORG_STORAGE_QUOTA_BYTES = 5 * 1024 * 1024 * 1024
 export const PRESIGN_UPLOAD_TTL_SEC = 900
 export const PRESIGN_READ_TTL_SEC = 3600
 export const WORKFLOW_RUN_READ_TTL_SEC = 7200
+export const DEFAULT_DERIVED_ASSET_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

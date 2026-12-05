@@ -2,7 +2,7 @@ import type { AssetRow } from "./asset-repository"
 import type { ObjectStoragePort } from "./port"
 
 const DEFAULT_BATCH_SIZE = 500
-const DEFAULT_MAX_BATCHES = 20
+const DEFAULT_MAX_BATCHES = 100
 const DEFAULT_GRACE_MS = 24 * 60 * 60 * 1000
 const DELETE_CHUNK_SIZE = 1_000
 

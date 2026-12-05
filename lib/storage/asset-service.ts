@@ -257,12 +257,24 @@ export async function completeAssetUpload(
   }
 
   const maxBytes = maxBytesForSource(asset.source)
-  if (head.bytes <= 0 || head.bytes > maxBytes) {
+  if (head.bytes <= 0 || head.bytes > maxBytes || head.bytes > asset.bytes) {
     await storage.deleteObjects([asset.bucketKey]).catch(() => {})
     await markAssetDeleted(asset.id, input.orgId)
     throw new AssetError(
       "validation",
-      `Uploaded file size (${head.bytes} bytes) is outside allowed bounds.`
+      head.bytes > asset.bytes
+        ? `Uploaded file size (${head.bytes} bytes) exceeds declared size (${asset.bytes} bytes).`
+        : `Uploaded file size (${head.bytes} bytes) is outside allowed bounds.`
+    )
+  }
+
+  const usedBytes = await getOrgUsedBytes(input.orgId)
+  if (usedBytes - asset.bytes + head.bytes > DEFAULT_ORG_STORAGE_QUOTA_BYTES) {
+    await storage.deleteObjects([asset.bucketKey]).catch(() => {})
+    await markAssetDeleted(asset.id, input.orgId)
+    throw new AssetError(
+      "quota_exceeded",
+      "Your organization has reached its storage quota."
     )
   }
 
@@ -340,43 +352,58 @@ export async function listOrgImageAssets(
   return rows.map((row) => toAssetRef(row))
 }
 
-function collectAssetRefs(value: unknown, ids: Set<string>): void {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function collectAssetRefs(
+  value: unknown,
+  ids: Set<string>,
+  strict: boolean
+): void {
   if (isAssetRef(value)) {
     if (!isUuid(value.id)) {
-      throw new AssetError("validation", `Invalid asset id "${value.id}".`)
+      if (strict) {
+        throw new AssetError("validation", `Invalid asset id "${value.id}".`)
+      }
+      return
     }
     ids.add(value.id)
     return
   }
 
   if (Array.isArray(value)) {
-    for (const item of value) collectAssetRefs(item, ids)
+    for (const item of value) collectAssetRefs(item, ids, strict)
     return
   }
 
-  if (typeof value === "object" && value !== null) {
+  if (isPlainObject(value)) {
     for (const entry of Object.values(value)) {
-      collectAssetRefs(entry, ids)
+      collectAssetRefs(entry, ids, strict)
     }
   }
 }
 
-function replaceAssetRefs(
-  value: PortValue,
+function replaceAssetRefs<T>(
+  value: T,
   resolved: ReadonlyMap<string, AssetRef>
-): PortValue {
+): T {
   if (isAssetRef(value)) {
-    return resolved.get(value.id) ?? value
+    return (resolved.get(value.id) ?? value) as T
   }
   if (Array.isArray(value)) {
-    return value.map((item) => replaceAssetRefs(item as PortValue, resolved)) as PortValue
+    return value.map((item) => replaceAssetRefs(item, resolved)) as T
   }
-  if (typeof value === "object" && value !== null) {
+  if (isPlainObject(value)) {
     const next: Record<string, unknown> = {}
     for (const [key, entry] of Object.entries(value)) {
-      next[key] = replaceAssetRefs(entry as PortValue, resolved)
+      next[key] = replaceAssetRefs(entry, resolved)
     }
-    return next as PortValue
+    return next as T
   }
   return value
 }
@@ -387,7 +414,7 @@ export async function assertOrgAssetsReady(
 ): Promise<void> {
   const ids = new Set<string>()
   for (const container of containers) {
-    if (container !== undefined) collectAssetRefs(container, ids)
+    if (container !== undefined) collectAssetRefs(container, ids, true)
   }
   if (ids.size === 0) return
 
@@ -403,27 +430,12 @@ export async function assertOrgAssetsReady(
   }
 }
 
-export async function hydrateAssetRefsInRecord(
+async function buildHydratedAssetRefMap(
   orgId: string,
-  values: Record<string, PortValue>,
-  storage: ObjectStoragePort = getObjectStorage()
-): Promise<Record<string, PortValue>> {
-  const ids = new Set<string>()
-  collectAssetRefs(values, ids)
-  if (ids.size === 0) return values
-
-  const rows = await findReadyAssetsByIds(orgId, [...ids])
+  rows: readonly AssetRow[],
+  storage: ObjectStoragePort
+): Promise<Map<string, AssetRef>> {
   const byId = new Map(rows.map((row) => [row.id, row]))
-
-  for (const id of ids) {
-    if (!byId.has(id)) {
-      throw new AssetError(
-        "forbidden",
-        "An attached asset is missing or unavailable to this organization."
-      )
-    }
-  }
-
   const thumbIds = [
     ...new Set(
       rows
@@ -431,8 +443,10 @@ export async function hydrateAssetRefsInRecord(
         .filter((id): id is string => Boolean(id) && !byId.has(id!))
     ),
   ]
-  const thumbRows = await findReadyAssetsByIds(orgId, thumbIds)
-  for (const row of thumbRows) byId.set(row.id, row)
+  if (thumbIds.length > 0) {
+    const thumbRows = await findReadyAssetsByIds(orgId, thumbIds)
+    for (const row of thumbRows) byId.set(row.id, row)
+  }
 
   const signedUrls = new Map<string, string>()
   await Promise.all(
@@ -447,19 +461,63 @@ export async function hydrateAssetRefsInRecord(
   )
 
   const hydrated = new Map<string, AssetRef>()
-  for (const id of ids) {
-    const row = byId.get(id)!
-    const url = signedUrls.get(id)!
+  for (const row of rows) {
+    const url = signedUrls.get(row.id)
+    if (!url) continue
     const ref = toAssetRef(row, url)
     if (row.thumbnailAssetId && signedUrls.has(row.thumbnailAssetId)) {
       ref.thumbnailUrl = signedUrls.get(row.thumbnailAssetId)
     }
-    hydrated.set(id, ref)
+    hydrated.set(row.id, ref)
+  }
+  return hydrated
+}
+
+export async function hydrateAssetRefsInRecord(
+  orgId: string,
+  values: Record<string, PortValue>,
+  storage: ObjectStoragePort = getObjectStorage()
+): Promise<Record<string, PortValue>> {
+  const ids = new Set<string>()
+  collectAssetRefs(values, ids, true)
+  if (ids.size === 0) return values
+
+  const rows = await findReadyAssetsByIds(orgId, [...ids])
+  const byId = new Map(rows.map((row) => [row.id, row]))
+
+  for (const id of ids) {
+    if (!byId.has(id)) {
+      throw new AssetError(
+        "forbidden",
+        "An attached asset is missing or unavailable to this organization."
+      )
+    }
   }
 
-  const next: Record<string, PortValue> = {}
-  for (const [key, val] of Object.entries(values)) {
-    next[key] = replaceAssetRefs(val, hydrated)
+  const hydrated = await buildHydratedAssetRefMap(orgId, rows, storage)
+  return replaceAssetRefs(values, hydrated)
+}
+
+export async function refreshAssetRefsForOrg<T>(
+  orgId: string,
+  value: T,
+  storage?: ObjectStoragePort
+): Promise<T> {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value
   }
-  return next
+  const ids = new Set<string>()
+  collectAssetRefs(value, ids, false)
+  if (ids.size === 0) return value
+
+  try {
+    const rows = await findReadyAssetsByIds(orgId, [...ids])
+    if (rows.length === 0) return value
+    const resolvedStorage = storage ?? getObjectStorage()
+    const hydrated = await buildHydratedAssetRefMap(orgId, rows, resolvedStorage)
+    if (hydrated.size === 0) return value
+    return replaceAssetRefs(value, hydrated)
+  } catch {
+    return value
+  }
 }

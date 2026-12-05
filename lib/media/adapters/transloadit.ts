@@ -187,6 +187,37 @@ const RETRYABLE_ERROR_NAMES = new Set([
   "InconsistentResponseError",
 ])
 
+const VALID_ENHANCE_PRESETS = new Set([
+  "none",
+  "warm",
+  "cool",
+  "vintage",
+  "vivid",
+  "matte",
+  "cinematic",
+  "golden_hour",
+  "bw_dramatic",
+  "bw_classic",
+  "noir",
+  "fade",
+  "pastel",
+  "teal_orange",
+])
+
+const SIGNATURE_HEX_LENGTH_BY_ALG = {
+  sha1: 40,
+  sha256: 64,
+  sha384: 96,
+} as const
+
+type SignatureAlgorithm = keyof typeof SIGNATURE_HEX_LENGTH_BY_ALG
+
+const ALGORITHM_BY_HEX_LENGTH: Record<number, SignatureAlgorithm> = {
+  40: "sha1",
+  64: "sha256",
+  96: "sha384",
+}
+
 type BuiltSteps = {
   steps: Record<string, TransloaditStep>
   outputStepName: string
@@ -383,6 +414,7 @@ function buildProcessingSteps(
           y2: operation.y + operation.height,
         },
       }
+      let defaultMimeType: string | undefined
       if (operation.format !== undefined) {
         if (
           operation.format !== "png" &&
@@ -397,6 +429,7 @@ function buildProcessingSteps(
         }
         cropStep.format =
           operation.format === "jpeg" ? "jpg" : operation.format
+        defaultMimeType = `image/${operation.format}`
       }
       return {
         steps: {
@@ -405,6 +438,7 @@ function buildProcessingSteps(
         },
         outputStepName: "cropped",
         returnsJsonOnly: false,
+        ...(defaultMimeType ? { defaultMimeType } : {}),
       }
     }
 
@@ -448,6 +482,16 @@ function buildProcessingSteps(
     }
 
     case "image.enhance": {
+      if (
+        operation.preset !== undefined &&
+        !VALID_ENHANCE_PRESETS.has(operation.preset)
+      ) {
+        throw new MediaError(
+          "invalid_input",
+          `Unsupported enhance preset "${operation.preset}".`,
+          { retryable: false }
+        )
+      }
       const enhanceStep: Record<string, unknown> = {
         robot: "/image/enhance",
         use: "imported",
@@ -464,23 +508,24 @@ function buildProcessingSteps(
       }
       let outputStepName = "enhanced"
 
+      const hasToneAdjustment =
+        (operation.brightness !== undefined && operation.brightness !== 1) ||
+        (operation.contrast !== undefined && operation.contrast !== 1) ||
+        (operation.saturation !== undefined && operation.saturation !== 1)
+
       // /image/enhance does not accept tone multipliers; chain /image/resize when supplied.
-      if (
-        operation.brightness !== undefined ||
-        operation.contrast !== undefined ||
-        operation.saturation !== undefined
-      ) {
+      if (hasToneAdjustment) {
         const adjustStep: Record<string, unknown> = {
           robot: "/image/resize",
           use: "enhanced",
         }
-        if (operation.brightness !== undefined) {
+        if (operation.brightness !== undefined && operation.brightness !== 1) {
           adjustStep.brightness = operation.brightness
         }
-        if (operation.contrast !== undefined) {
+        if (operation.contrast !== undefined && operation.contrast !== 1) {
           adjustStep.contrast = operation.contrast
         }
-        if (operation.saturation !== undefined) {
+        if (operation.saturation !== undefined && operation.saturation !== 1) {
           adjustStep.saturation = operation.saturation
         }
         steps.adjusted = adjustStep as TransloaditStep
@@ -955,12 +1000,20 @@ export function verifyTransloaditSignature(
   if (!secret || !signatureHeader) return false
   const trimmed = signatureHeader.trim()
   if (!trimmed) return false
-  const match = /^(?:sha256[:=])?([0-9a-f]+)$/i.exec(trimmed)
+  const match = /^(?:(sha1|sha256|sha384)[:=])?([0-9a-f]+)$/i.exec(trimmed)
   if (!match) return false
-  const providedHex = match[1]!.toLowerCase()
-  if (providedHex.length !== 64) return false
 
-  const expected = createHmac("sha256", secret).update(body, "utf8").digest()
+  const explicitAlg = match[1]?.toLowerCase() as SignatureAlgorithm | undefined
+  const providedHex = match[2]!.toLowerCase()
+  const algorithm = explicitAlg ?? ALGORITHM_BY_HEX_LENGTH[providedHex.length]
+  if (
+    !algorithm ||
+    providedHex.length !== SIGNATURE_HEX_LENGTH_BY_ALG[algorithm]
+  ) {
+    return false
+  }
+
+  const expected = createHmac(algorithm, secret).update(body, "utf8").digest()
   const provided = Buffer.from(providedHex, "hex")
   if (provided.length !== expected.length) return false
 
@@ -974,7 +1027,9 @@ async function extractTransloaditWebhookFields(
 ): Promise<{ transloaditPayload: string; signature: string } | null> {
   const contentType = request.headers.get("content-type")?.toLowerCase() ?? ""
   const headerSignature =
-    request.headers.get("x-transloadit-signature")?.trim() ?? ""
+    request.headers.get("transloadit-signature")?.trim() ||
+    request.headers.get("x-transloadit-signature")?.trim() ||
+    ""
 
   try {
     if (contentType.includes("multipart/form-data")) {

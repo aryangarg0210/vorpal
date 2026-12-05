@@ -16,9 +16,27 @@ export function getMediaProcessor(): MediaProcessor {
   if (cachedProcessor) return cachedProcessor
 
   const storage = getObjectStorage()
+  const notifyBaseUrl = config.transloadit.webhookBaseUrl.trim()
   const adapters = [
     createSharpAdapter({ storage }),
-    createTransloaditAdapter({ storage }),
+    createTransloaditAdapter({
+      storage,
+      ...(notifyBaseUrl
+        ? {
+            notifyBaseUrl,
+            waitpoint: {
+              async createToken() {
+                const { wait } = await import("@trigger.dev/sdk")
+                return wait.createToken()
+              },
+              async waitForToken<T>(token: { id: string }) {
+                const { wait } = await import("@trigger.dev/sdk")
+                return wait.forToken<T>(token)
+              },
+            },
+          }
+        : {}),
+    }),
   ]
 
   cachedProcessor = {

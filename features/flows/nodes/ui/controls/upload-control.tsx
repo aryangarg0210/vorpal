@@ -80,6 +80,7 @@ function UploadControlImpl({
   )
 
   const interactive = !disabled && !uploading
+  const showUploadButton = !(disabled && assets.length > 0)
 
   const commitAssets = (next: AssetRef[]) => {
     latestAssetsRef.current = next
@@ -179,61 +180,65 @@ function UploadControlImpl({
 
   return (
     <div className="flex flex-col gap-2">
-      <input
-        ref={inputRef}
-        type="file"
-        className="hidden"
-        accept={acceptAttr}
-        multiple={isList}
-        disabled={!interactive}
-        onChange={(event) => {
-          void handleFiles(event.target.files)
-          event.target.value = ""
-        }}
-      />
+      {showUploadButton ? (
+        <>
+          <input
+            ref={inputRef}
+            type="file"
+            className="hidden"
+            accept={acceptAttr}
+            multiple={isList}
+            disabled={!interactive}
+            onChange={(event) => {
+              void handleFiles(event.target.files)
+              event.target.value = ""
+            }}
+          />
 
-      <button
-        id={id}
-        type="button"
-        disabled={!interactive}
-        data-accept={acceptedPrefixes.join(",")}
-        onClick={() => inputRef.current?.click()}
-        onPointerDown={(event) => event.stopPropagation()}
-        onDragOver={(event) => {
-          if (!interactive) return
-          event.preventDefault()
-          event.stopPropagation()
-          setDragOver(true)
-        }}
-        onDragLeave={(event) => {
-          event.stopPropagation()
-          setDragOver(false)
-        }}
-        onDrop={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          setDragOver(false)
-          void handleFiles(event.dataTransfer.files)
-        }}
-        className={cn(
-          "nodrag flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-input bg-transparent text-xs text-muted-foreground transition-colors",
-          "disabled:cursor-not-allowed disabled:opacity-60",
-          interactive && "hover:border-ring hover:text-foreground",
-          dragOver && "border-ring bg-muted/40 text-foreground"
-        )}
-      >
-        {uploading ? (
-          <>
-            <Loader2 className="size-3.5 animate-spin" />
-            <span>Uploading{progress !== null ? ` ${progress}%` : "…"}</span>
-          </>
-        ) : (
-          <>
-            <Upload className="size-3.5" />
-            <span>{label}</span>
-          </>
-        )}
-      </button>
+          <button
+            id={id}
+            type="button"
+            disabled={!interactive}
+            data-accept={acceptedPrefixes.join(",")}
+            onClick={() => inputRef.current?.click()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDragOver={(event) => {
+              if (!interactive) return
+              event.preventDefault()
+              event.stopPropagation()
+              setDragOver(true)
+            }}
+            onDragLeave={(event) => {
+              event.stopPropagation()
+              setDragOver(false)
+            }}
+            onDrop={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              setDragOver(false)
+              void handleFiles(event.dataTransfer.files)
+            }}
+            className={cn(
+              "nodrag flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-input bg-transparent text-xs text-muted-foreground transition-colors",
+              "disabled:cursor-not-allowed disabled:opacity-60",
+              interactive && "hover:border-ring hover:text-foreground",
+              dragOver && "border-ring bg-muted/40 text-foreground"
+            )}
+          >
+            {uploading ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" />
+                <span>Uploading{progress !== null ? ` ${progress}%` : "…"}</span>
+              </>
+            ) : (
+              <>
+                <Upload className="size-3.5" />
+                <span>{label}</span>
+              </>
+            )}
+          </button>
+        </>
+      ) : null}
 
       {assets.length > 0 ? (
         // `nowheel` and `nopan` prevent React Flow from zooming/panning the canvas.

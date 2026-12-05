@@ -126,6 +126,9 @@ export const config = {
     get webhookSecret() {
       return env("TRANSLOADIT_WEBHOOK_SECRET")
     },
+    get webhookBaseUrl() {
+      return env("TRANSLOADIT_WEBHOOK_BASE_URL") || env("APP_URL")
+    },
   },
   media: {
     get defaultOrder(): readonly string[] {

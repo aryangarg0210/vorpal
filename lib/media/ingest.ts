@@ -149,10 +149,16 @@ async function fetchValidatedMedia(
     )
   }
 
-  const contentLength = parseContentLength(
+  const rawContentEncoding = response.headers
+    .get("content-encoding")
+    ?.trim()
+    .toLowerCase()
+  const hasEncodedBody =
+    Boolean(rawContentEncoding) && rawContentEncoding !== "identity"
+  const rawContentLength = parseContentLength(
     response.headers.get("content-length")
   )
-  if (contentLength === "invalid") {
+  if (rawContentLength === "invalid") {
     await cancelBody(response)
     throw new MediaError(
       "upstream",
@@ -160,6 +166,7 @@ async function fetchValidatedMedia(
       { retryable: false }
     )
   }
+  const contentLength = hasEncodedBody ? undefined : rawContentLength
   if (contentLength !== undefined && contentLength > maxBytes) {
     await cancelBody(response)
     throw new MediaError(

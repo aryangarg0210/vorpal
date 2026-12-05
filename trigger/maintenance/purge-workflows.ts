@@ -19,6 +19,7 @@ import {
   purgeWorkflow,
 } from "@/features/flows/lib/repository"
 import { deleteWorkflowRoom } from "@/lib/liveblocks/room-admin"
+import { markWorkflowAssetsDeleted } from "@/lib/storage/asset-repository"
 
 /** Grace period before a deleted workflow is purged. */
 const PURGE_AFTER_MS = 24 * 60 * 60 * 1000
@@ -58,6 +59,7 @@ export const purgeWorkflowsTask = schedules.task({
             )
           }
           await deleteWorkflowRoom(workflow.id, workflow.orgId)
+          await markWorkflowAssetsDeleted(workflow.id, workflow.orgId)
         }
         await purgeWorkflow(workflow.id)
         purged += 1

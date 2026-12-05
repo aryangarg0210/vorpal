@@ -1,6 +1,6 @@
 import { Readable } from "node:stream"
 
-import sharp, { type Metadata, type OutputInfo } from "sharp"
+import sharp, { type OutputInfo } from "sharp"
 
 import type { AssetRef } from "@/features/flows/nodes/registries"
 import { buildDerivedKey } from "@/lib/storage/keys"
@@ -36,6 +36,8 @@ type OutputFormatSpec = {
   mimeType: "image/png" | "image/jpeg" | "image/webp"
   extension: string
 }
+
+const MAX_INPUT_PIXELS = 40_000_000
 
 const SUPPORTED_OPERATIONS = new Set<MediaOperationKind>([
   "image.crop",
@@ -171,11 +173,12 @@ async function cancelBody(response: Response): Promise<void> {
   }
 }
 
-async function fetchSourceImageBuffer(
+async function fetchSourceImageStream(
   rawUrl: string,
+  assetMimeType: string,
   fetchFn: typeof globalThis.fetch,
   signal?: AbortSignal
-): Promise<Buffer> {
+): Promise<{ body: ReadableStream<Uint8Array>; effectiveMimeType: string | null }> {
   const url = parseHttpUrl(rawUrl)
 
   let response: Response
@@ -204,12 +207,13 @@ async function fetchSourceImageBuffer(
   }
 
   const rawContentType = response.headers.get("content-type")
+  let headerMime: string | null = null
   if (rawContentType && rawContentType.trim().length > 0) {
-    const normalizedMime = normalizeMimeType(rawContentType)
+    headerMime = normalizeMimeType(rawContentType)
     if (
-      !normalizedMime ||
-      (!normalizedMime.startsWith("image/") &&
-        normalizedMime !== "application/octet-stream")
+      !headerMime ||
+      (!headerMime.startsWith("image/") &&
+        headerMime !== "application/octet-stream")
     ) {
       await cancelBody(response)
       throw new MediaError(
@@ -220,10 +224,28 @@ async function fetchSourceImageBuffer(
     }
   }
 
-  const contentLength = parseContentLength(
+  const normalizedAssetMime = assetMimeType.trim()
+    ? normalizeMimeType(assetMimeType)
+    : null
+  if (assetMimeType.trim() && !normalizedAssetMime) {
+    await cancelBody(response)
+    throw new MediaError(
+      "invalid_input",
+      "Unsupported or disallowed source image MIME type.",
+      { retryable: false }
+    )
+  }
+
+  const rawContentEncoding = response.headers
+    .get("content-encoding")
+    ?.trim()
+    .toLowerCase()
+  const hasEncodedBody =
+    Boolean(rawContentEncoding) && rawContentEncoding !== "identity"
+  const rawContentLength = parseContentLength(
     response.headers.get("content-length")
   )
-  if (contentLength === "invalid") {
+  if (rawContentLength === "invalid") {
     await cancelBody(response)
     throw new MediaError(
       "upstream",
@@ -231,6 +253,7 @@ async function fetchSourceImageBuffer(
       { retryable: false }
     )
   }
+  const contentLength = hasEncodedBody ? undefined : rawContentLength
   if (contentLength !== undefined && contentLength > MAX_UPLOAD_BYTES) {
     await cancelBody(response)
     throw new MediaError(
@@ -239,6 +262,12 @@ async function fetchSourceImageBuffer(
       { retryable: false }
     )
   }
+  if (contentLength === 0) {
+    await cancelBody(response)
+    throw new MediaError("invalid_input", "Source image response body is empty.", {
+      retryable: false,
+    })
+  }
 
   if (!response.body) {
     throw new MediaError("upstream", "Source image response had no body.", {
@@ -246,42 +275,21 @@ async function fetchSourceImageBuffer(
     })
   }
 
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
+  const effectiveMimeType =
+    headerMime && headerMime !== "application/octet-stream"
+      ? headerMime
+      : normalizedAssetMime
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      totalBytes += value.byteLength
-      if (totalBytes > MAX_UPLOAD_BYTES) {
-        await reader.cancel()
-        throw new MediaError(
-          "invalid_input",
-          `Source image stream exceeded limit of ${MAX_UPLOAD_BYTES} bytes.`,
-          { retryable: false }
-        )
-      }
-      chunks.push(value)
-    }
-  } catch (error) {
-    if (isAbortError(error)) throw error
-    throwIfAborted(signal)
-    if (error instanceof MediaError) throw error
-    throw new MediaError("upstream", "Failed while reading source image stream.", {
-      retryable: true,
-      cause: error,
-    })
-  }
+  return { body: response.body, effectiveMimeType }
+}
 
-  if (totalBytes === 0) {
-    throw new MediaError("invalid_input", "Source image response body is empty.", {
-      retryable: false,
-    })
-  }
-
-  return Buffer.concat(chunks, totalBytes)
+function resolveSourceFormatFromMime(
+  mimeType: string | null | undefined
+): "png" | "jpeg" | "webp" | undefined {
+  if (mimeType === "image/jpeg") return "jpeg"
+  if (mimeType === "image/webp") return "webp"
+  if (mimeType === "image/png") return "png"
+  return undefined
 }
 
 function resolveOutputFormat(sourceFormat?: string): OutputFormatSpec {
@@ -306,6 +314,21 @@ function resolveOutputFormat(sourceFormat?: string): OutputFormatSpec {
   }
 }
 
+function isSharpInputError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  if (
+    /extract_area|bad extract area|unsupported image format|input image exceeds pixel limit|input buffer|vips/i.test(
+      message
+    )
+  ) {
+    return true
+  }
+  if (typeof error === "object" && error !== null && "cause" in error) {
+    return isSharpInputError((error as { cause: unknown }).cause)
+  }
+  return false
+}
+
 export function createSharpAdapter(deps: SharpAdapterDeps): MediaAdapter {
   const fetchFn = deps.fetch ?? globalThis.fetch
   const generateId = deps.generateId ?? generateUuidV7
@@ -320,55 +343,24 @@ export function createSharpAdapter(deps: SharpAdapterDeps): MediaAdapter {
       throwIfAborted(request.abortSignal)
       const operation = validateOperation(request.operation)
 
-      const inputBuffer = await fetchSourceImageBuffer(
-        request.asset.url,
-        fetchFn,
-        request.abortSignal
-      )
-
-      let meta: Metadata
-      try {
-        meta = await sharp(inputBuffer).metadata()
-      } catch (error) {
-        throw new MediaError(
-          "invalid_input",
-          "Invalid or unsupported source image.",
-          { retryable: false, cause: error }
+      const { body: sourceBody, effectiveMimeType } =
+        await fetchSourceImageStream(
+          request.asset.url,
+          request.asset.mimeType,
+          fetchFn,
+          request.abortSignal
         )
-      }
-
-      if (meta.format === "svg") {
-        throw new MediaError(
-          "invalid_input",
-          "SVG images are not supported.",
-          { retryable: false }
-        )
-      }
-
-      if (operation.kind === "image.crop") {
-        const { x, y, width, height } = operation
-        if (typeof meta.width !== "number" || typeof meta.height !== "number") {
-          throw new MediaError(
-            "invalid_input",
-            "Could not determine source image dimensions.",
-            { retryable: false }
-          )
-        }
-        if (x + width > meta.width || y + height > meta.height) {
-          throw new MediaError(
-            "invalid_input",
-            `Crop rectangle (${x},${y},${width}x${height}) exceeds image bounds (${meta.width}x${meta.height}).`,
-            { retryable: false }
-          )
-        }
-      }
 
       const output = resolveOutputFormat(
         operation.kind === "image.crop" && operation.format
           ? operation.format
-          : meta.format
+          : resolveSourceFormatFromMime(effectiveMimeType)
       )
-      let pipeline = sharp(inputBuffer)
+
+      let pipeline = sharp({
+        limitInputPixels: MAX_INPUT_PIXELS,
+        failOn: "error",
+      })
 
       if (operation.kind === "image.crop") {
         pipeline = pipeline.extract({
@@ -394,13 +386,60 @@ export function createSharpAdapter(deps: SharpAdapterDeps): MediaAdapter {
       }
 
       let outputInfo: OutputInfo | undefined
-      let sharpError: unknown
+      let sharpPipelineFailed = false
       pipeline.on("info", (info) => {
         outputInfo = info
       })
-      pipeline.on("error", (err) => {
-        sharpError = err
+      pipeline.on("error", () => {
+        sharpPipelineFailed = true
       })
+
+      let sourceBytes = 0
+      let streamLimitError: MediaError | undefined
+      const byteLimiter = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          sourceBytes += chunk.byteLength
+          if (sourceBytes > MAX_UPLOAD_BYTES) {
+            streamLimitError = new MediaError(
+              "invalid_input",
+              `Source image stream exceeded limit of ${MAX_UPLOAD_BYTES} bytes.`,
+              { retryable: false }
+            )
+            controller.error(streamLimitError)
+            return
+          }
+          controller.enqueue(chunk)
+        },
+        flush(controller) {
+          if (sourceBytes === 0) {
+            streamLimitError = new MediaError(
+              "invalid_input",
+              "Source image response body is empty.",
+              { retryable: false }
+            )
+            controller.error(streamLimitError)
+          }
+        },
+      })
+
+      let sourceReadError: unknown
+      const nodeSource = Readable.fromWeb(
+        sourceBody.pipeThrough(byteLimiter) as unknown as Parameters<
+          typeof Readable.fromWeb
+        >[0]
+      )
+      nodeSource.on("error", (err) => {
+        if (err !== streamLimitError) {
+          sourceReadError = err
+        }
+        pipeline.destroy(err)
+      })
+      pipeline.on("close", () => {
+        if (!nodeSource.destroyed) {
+          nodeSource.destroy()
+        }
+      })
+      nodeSource.pipe(pipeline)
 
       let streamedBytes = 0
       const byteCounter = new TransformStream<Uint8Array, Uint8Array>({
@@ -486,7 +525,16 @@ export function createSharpAdapter(deps: SharpAdapterDeps): MediaAdapter {
         }
         if (isAbortError(error)) throw error
         throwIfAborted(request.abortSignal)
-        if (sharpError !== undefined && error === sharpError) {
+        if (error instanceof MediaError) throw error
+        if (streamLimitError) throw streamLimitError
+        if (sourceReadError !== undefined) {
+          throw new MediaError(
+            "upstream",
+            "Failed while reading source image stream.",
+            { retryable: true, cause: sourceReadError }
+          )
+        }
+        if (sharpPipelineFailed || isSharpInputError(error)) {
           throw new MediaError(
             "invalid_input",
             "Failed to process source image.",

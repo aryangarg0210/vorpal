@@ -3,10 +3,20 @@ import { defineNode, input, nodeRegistry, output } from "../registries"
 export const IMAGE_ENHANCE_NODE_TYPE = "image.enhance"
 
 const PRESET_OPTIONS = [
-  { value: "auto", label: "Auto" },
+  { value: "none", label: "None" },
+  { value: "warm", label: "Warm" },
+  { value: "cool", label: "Cool" },
+  { value: "vintage", label: "Vintage" },
   { value: "vivid", label: "Vivid" },
+  { value: "matte", label: "Matte" },
   { value: "cinematic", label: "Cinematic" },
-  { value: "portrait", label: "Portrait" },
+  { value: "golden_hour", label: "Golden Hour" },
+  { value: "bw_dramatic", label: "B&W Dramatic" },
+  { value: "bw_classic", label: "B&W Classic" },
+  { value: "noir", label: "Noir" },
+  { value: "fade", label: "Fade" },
+  { value: "pastel", label: "Pastel" },
+  { value: "teal_orange", label: "Teal & Orange" },
 ] as const
 
 export const imageEnhanceNode = defineNode({
@@ -36,6 +46,7 @@ export const imageEnhanceNode = defineNode({
     }),
     input.select("preset", PRESET_OPTIONS, {
       label: "Preset",
+      defaultValue: "none",
       group: "settings",
       order: 10,
     }),

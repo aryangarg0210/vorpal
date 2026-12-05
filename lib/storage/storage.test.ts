@@ -23,6 +23,7 @@ import {
   completeAssetUpload,
   hydrateAssetRefsInRecord,
   presignAssetUpload,
+  refreshAssetRefsForOrg,
 } from "./asset-service"
 import {
   buildDerivedKey,
@@ -35,6 +36,7 @@ import { purgeStaleAssets } from "./purge"
 import { S3CompatibleStorageAdapter } from "./s3-adapter"
 import {
   assetContentPath,
+  DEFAULT_ORG_STORAGE_QUOTA_BYTES,
   extensionForMimeType,
   isAcceptedMimeType,
   isSha256Hex,
@@ -326,6 +328,85 @@ describe("asset-service", () => {
     expect(repo.markAssetDeleted).toHaveBeenCalledWith(ASSET_UUID, ORG_ID)
   })
 
+  it("rejects uploads larger than declared bytes or exceeding org quota in completeAssetUpload", async () => {
+    const storage = createMockStorage()
+    vi.mocked(storage.headObject).mockResolvedValue({
+      bytes: 2048,
+      contentType: "image/png",
+    })
+    vi.mocked(repo.findAssetForOrg).mockResolvedValue({
+      id: ASSET_UUID,
+      orgId: ORG_ID,
+      userId: USER_ID,
+      workflowId: null,
+      bucketKey: "orgs/org_123/uploads/2026-12/id/photo.png",
+      filename: "photo.png",
+      sha256: null,
+      mimeType: "image/png",
+      bytes: 1,
+      width: null,
+      height: null,
+      durationMs: null,
+      thumbnailAssetId: null,
+      source: "upload",
+      status: "pending",
+      provider: "r2",
+      expiresAt: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    })
+
+    await expect(
+      completeAssetUpload({ orgId: ORG_ID, assetId: ASSET_UUID }, storage)
+    ).rejects.toMatchObject({ code: "validation" })
+
+    expect(storage.deleteObjects).toHaveBeenCalledWith([
+      "orgs/org_123/uploads/2026-12/id/photo.png",
+    ])
+    expect(repo.markAssetDeleted).toHaveBeenCalledWith(ASSET_UUID, ORG_ID)
+    expect(repo.markAssetReady).not.toHaveBeenCalled()
+
+    vi.clearAllMocks()
+    vi.mocked(storage.headObject).mockResolvedValue({
+      bytes: 2048,
+      contentType: "image/png",
+    })
+    vi.mocked(repo.findAssetForOrg).mockResolvedValue({
+      id: ASSET_UUID,
+      orgId: ORG_ID,
+      userId: USER_ID,
+      workflowId: null,
+      bucketKey: "orgs/org_123/uploads/2026-12/id/photo.png",
+      filename: "photo.png",
+      sha256: null,
+      mimeType: "image/png",
+      bytes: 2048,
+      width: null,
+      height: null,
+      durationMs: null,
+      thumbnailAssetId: null,
+      source: "upload",
+      status: "pending",
+      provider: "r2",
+      expiresAt: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    })
+    vi.mocked(repo.getOrgUsedBytes).mockResolvedValue(
+      DEFAULT_ORG_STORAGE_QUOTA_BYTES + 1
+    )
+
+    await expect(
+      completeAssetUpload({ orgId: ORG_ID, assetId: ASSET_UUID }, storage)
+    ).rejects.toMatchObject({ code: "quota_exceeded" })
+
+    expect(storage.deleteObjects).toHaveBeenCalledWith([
+      "orgs/org_123/uploads/2026-12/id/photo.png",
+    ])
+    expect(repo.markAssetDeleted).toHaveBeenCalledWith(ASSET_UUID, ORG_ID)
+    expect(repo.markAssetReady).not.toHaveBeenCalled()
+  })
+
   it("hydrates org-owned AssetRefs with fresh signed URLs and blocks cross-tenant IDs", async () => {
     const storage = createMockStorage()
     vi.mocked(repo.findReadyAssetsByIds).mockResolvedValue([
@@ -377,6 +458,64 @@ describe("asset-service", () => {
         images: [{ id: ASSET_UUID, url: "https://evil.test/x", mimeType: "image/png" }],
       })
     ).rejects.toMatchObject({ code: "forbidden" })
+  })
+
+  it("refreshes ready AssetRefs best-effort while leaving missing and external refs untouched", async () => {
+    const storage = createMockStorage()
+    const missingUuid = "0194b1a0-0000-7000-8000-000000000099"
+    vi.mocked(repo.findReadyAssetsByIds).mockResolvedValue([
+      {
+        id: ASSET_UUID,
+        orgId: ORG_ID,
+        userId: USER_ID,
+        workflowId: null,
+        bucketKey: "orgs/org_123/uploads/2026-12/id/photo.png",
+        filename: "photo.png",
+        sha256: null,
+        mimeType: "image/png",
+        bytes: 2048,
+        width: 800,
+        height: 600,
+        durationMs: null,
+        thumbnailAssetId: null,
+        source: "upload",
+        status: "ready",
+        provider: "r2",
+        expiresAt: null,
+        createdAt: new Date(),
+        deletedAt: null,
+      },
+    ])
+
+    const input = {
+      ready: {
+        id: ASSET_UUID,
+        url: "https://expired.example.test/old",
+        mimeType: "image/png",
+      },
+      missing: {
+        id: missingUuid,
+        url: "https://expired.example.test/missing",
+        mimeType: "image/png",
+      },
+      external: {
+        id: "external-non-uuid",
+        url: "https://cdn.example.test/ext.png",
+        mimeType: "image/png",
+      },
+    }
+
+    const refreshed = await refreshAssetRefsForOrg(ORG_ID, input, storage)
+    expect(refreshed.ready.url).toBe(
+      "https://r2.example.test/orgs/org_123/uploads/2026-12/id/photo.png?sig=get"
+    )
+    expect(refreshed.missing.url).toBe("https://expired.example.test/missing")
+    expect(refreshed.external.url).toBe("https://cdn.example.test/ext.png")
+
+    vi.mocked(repo.findReadyAssetsByIds).mockRejectedValueOnce(new Error("db error"))
+    await expect(
+      refreshAssetRefsForOrg(ORG_ID, input, storage)
+    ).resolves.toEqual(input)
   })
 })
 

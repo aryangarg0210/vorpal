@@ -253,6 +253,69 @@ describe("ingestExternalMedia", () => {
     expect(asset.thumbnailUrl).toBeUndefined()
   })
 
+  it("omits contentLength when Content-Encoding is present and not identity", async () => {
+    const { storage, putCalls } = createInMemoryStorage()
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        bucketKey: input.bucketKey,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+      })
+    )
+
+    await ingestExternalMedia(
+      {
+        url: "https://cdn.example.test/encoded.png",
+        orgId: "org_1",
+        runId: "run_1",
+      },
+      {
+        storage,
+        insertDerivedAsset,
+        fetch: async () =>
+          new Response(streamFromChunks([payload]), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "content-length": "2",
+              "content-encoding": "gzip",
+            },
+          }),
+        generateId: () => "0194b1a0-0000-7000-8000-000000000016",
+      }
+    )
+
+    expect(putCalls[0]!.contentLength).toBeUndefined()
+    expect(putCalls[0]!.bytes).toBe(8)
+
+    await ingestExternalMedia(
+      {
+        url: "https://cdn.example.test/identity.png",
+        orgId: "org_1",
+        runId: "run_1",
+      },
+      {
+        storage,
+        insertDerivedAsset,
+        fetch: async () =>
+          new Response(streamFromChunks([payload]), {
+            status: 200,
+            headers: {
+              "content-type": "image/png",
+              "content-length": "8",
+              "content-encoding": "identity",
+            },
+          }),
+        generateId: () => "0194b1a0-0000-7000-8000-000000000017",
+      }
+    )
+
+    expect(putCalls[1]!.contentLength).toBe(8)
+  })
+
   it("deletes the uploaded R2 key when insertDerivedAsset throws", async () => {
     const { storage, deletedBatches } = createInMemoryStorage()
     const response = new Response(streamFromChunks([new Uint8Array([1, 2, 3])]), {
@@ -801,6 +864,8 @@ describe("config.transloadit and config.media", () => {
       process.env.TRANSLOADIT_SECRET = "tl_secret"
       process.env.TRANSLOADIT_EXPORT_CREDENTIALS = "r2_creds"
       process.env.TRANSLOADIT_WEBHOOK_SECRET = "wh_secret"
+      process.env.APP_URL = "https://app.example.com"
+      process.env.TRANSLOADIT_WEBHOOK_BASE_URL = ""
       process.env.MEDIA_DEFAULT_ORDER = "transloadit, sharp"
       process.env.MEDIA_ROUTES = JSON.stringify({
         "image.crop": ["sharp", "transloadit"],
@@ -810,6 +875,9 @@ describe("config.transloadit and config.media", () => {
       expect(config.transloadit.secret).toBe("tl_secret")
       expect(config.transloadit.exportCredentials).toBe("r2_creds")
       expect(config.transloadit.webhookSecret).toBe("wh_secret")
+      expect(config.transloadit.webhookBaseUrl).toBe("https://app.example.com")
+      process.env.TRANSLOADIT_WEBHOOK_BASE_URL = "https://hooks.example.com"
+      expect(config.transloadit.webhookBaseUrl).toBe("https://hooks.example.com")
       expect(config.media.defaultOrder).toEqual(["transloadit", "sharp"])
       expect(config.media.routeOverrides).toEqual({
         "image.crop": ["sharp", "transloadit"],
@@ -1697,25 +1765,160 @@ describe("createTransloaditAdapter", () => {
       retryable: true,
     })
   })
+
+  it("validates image.enhance presets, skips identity /image/resize step, and aligns crop format store key extension", async () => {
+    const { storage } = createInMemoryStorage()
+    const { client, calls } = makeFakeTransloaditClient(async (opts) => {
+      const steps = opts.params?.steps ?? {}
+      const stepName =
+        "enhanced" in steps ? "enhanced" : "cropped" in steps ? "cropped" : "stored"
+      return {
+        assembly_id: "asm_enhance_validate",
+        ok: "ASSEMBLY_COMPLETED",
+        results: {
+          [stepName]: [
+            {
+              name: "out",
+              mime: stepName === "cropped" ? "image/jpeg" : "image/png",
+              size: 256,
+              ssl_url: "https://api.transloadit.com/results/out",
+            },
+          ],
+          stored: [
+            {
+              name: "stored",
+              mime: stepName === "cropped" ? "image/jpeg" : "image/png",
+              size: 256,
+            },
+          ],
+        },
+      }
+    })
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        provider: input.provider ?? "transloadit",
+      })
+    )
+
+    let idSeq = 0
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      exportCredentials: "r2_creds",
+      insertDerivedAsset,
+      generateId: () => `0194b1a0-0000-7000-8000-00000000091${++idSeq}`,
+    })
+
+    for (const invalidPreset of ["auto", "portrait", "unknown"]) {
+      await expect(
+        adapter.process(
+          makeMediaRequest({
+            operation: { kind: "image.enhance", preset: invalidPreset },
+          })
+        )
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        code: "invalid_input",
+        retryable: false,
+      })
+    }
+    expect(calls).toHaveLength(0)
+
+    await adapter.process(
+      makeMediaRequest({
+        operation: {
+          kind: "image.enhance",
+          preset: "none",
+          brightness: 1,
+          contrast: 1,
+          saturation: 1,
+        },
+      })
+    )
+
+    expect(calls[0]!.params?.steps).toEqual({
+      imported: {
+        robot: "/http/import",
+        url: "https://r2.example.test/source.png",
+        fail_fast: true,
+      },
+      enhanced: {
+        robot: "/image/enhance",
+        use: "imported",
+        enhance: "auto",
+        preset: "none",
+      },
+      stored: {
+        robot: "/cloudflare/store",
+        use: "enhanced",
+        credentials: "r2_creds",
+        path: "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000911.png",
+      },
+    })
+
+    const cropJpegResult = await adapter.process(
+      makeMediaRequest({
+        operation: {
+          kind: "image.crop",
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+          format: "jpeg",
+        },
+      })
+    )
+
+    expect(calls[1]!.params?.steps).toMatchObject({
+      cropped: {
+        robot: "/image/resize",
+        format: "jpg",
+      },
+      stored: {
+        robot: "/cloudflare/store",
+        use: "cropped",
+        path: "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000912.jpg",
+      },
+    })
+    expect(cropJpegResult.asset?.mimeType).toBe("image/jpeg")
+  })
 })
 
 describe("verifyTransloaditSignature", () => {
-  it("verifies valid sha256:, sha256=, and raw hex HMAC-SHA256 signatures and rejects invalid ones", () => {
+  it("verifies valid sha1, sha256, and sha384 HMAC signatures and rejects invalid ones", () => {
     const secret = "super-secret-webhook-key"
     const body = JSON.stringify({ assembly_id: "asm_123", ok: "ASSEMBLY_COMPLETED" })
-    const hex = createHmac("sha256", secret).update(body, "utf8").digest("hex")
+    const sha1Hex = createHmac("sha1", secret).update(body, "utf8").digest("hex")
+    const sha256Hex = createHmac("sha256", secret).update(body, "utf8").digest("hex")
+    const sha384Hex = createHmac("sha384", secret).update(body, "utf8").digest("hex")
 
-    expect(verifyTransloaditSignature(body, `sha256:${hex}`, secret)).toBe(true)
-    expect(verifyTransloaditSignature(body, `sha256=${hex}`, secret)).toBe(true)
-    expect(verifyTransloaditSignature(body, hex, secret)).toBe(true)
-    expect(verifyTransloaditSignature(body, `SHA256:${hex.toUpperCase()}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `sha1:${sha1Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `sha1=${sha1Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, sha1Hex, secret)).toBe(true)
 
-    expect(verifyTransloaditSignature(body, `sha256:${hex}`, "")).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha256:${sha256Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `sha256=${sha256Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, sha256Hex, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `SHA256:${sha256Hex.toUpperCase()}`, secret)).toBe(true)
+
+    expect(verifyTransloaditSignature(body, `sha384:${sha384Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, `sha384=${sha384Hex}`, secret)).toBe(true)
+    expect(verifyTransloaditSignature(body, sha384Hex, secret)).toBe(true)
+
+    expect(verifyTransloaditSignature(body, `sha1:${sha256Hex}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha384:${sha256Hex}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha256:${sha256Hex}`, "")).toBe(false)
     expect(verifyTransloaditSignature(body, "", secret)).toBe(false)
     expect(verifyTransloaditSignature(body, "sha256:not-hex!", secret)).toBe(false)
-    expect(verifyTransloaditSignature(body, `sha256:${hex.slice(0, 62)}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(body, `sha256:${sha256Hex.slice(0, 62)}`, secret)).toBe(false)
     expect(verifyTransloaditSignature(body, `sha256:${"0".repeat(64)}`, secret)).toBe(false)
-    expect(verifyTransloaditSignature(`${body} `, `sha256:${hex}`, secret)).toBe(false)
+    expect(verifyTransloaditSignature(`${body} `, `sha256:${sha256Hex}`, secret)).toBe(false)
   })
 })
 
@@ -1895,6 +2098,25 @@ describe("handleTransloaditWebhook", () => {
         "waitpoint_multipart_1",
         assemblyPayload
       )
+
+      const sha1Sig = createHmac("sha1", secret)
+        .update(payloadString, "utf8")
+        .digest("hex")
+      const headerSigReq = new Request(
+        "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_header_1",
+        {
+          method: "POST",
+          headers: {
+            "Transloadit-Signature": `sha1:${sha1Sig}`,
+          },
+          body: new URLSearchParams({ transloadit: payloadString }),
+        }
+      )
+      const headerSigRes = await handleTransloaditWebhook(headerSigReq, {
+        completeToken,
+      })
+      expect(headerSigRes.status).toBe(200)
+      expect(completeToken).toHaveBeenCalledTimes(3)
     } finally {
       process.env = originalEnv
     }
@@ -2153,6 +2375,79 @@ describe("createSharpAdapter", () => {
     expect(webpMeta.format).toBe("webp")
     expect(webpMeta.width).toBe(3)
     expect(webpMeta.height).toBe(3)
+  })
+
+  it("streams response.body without calling arrayBuffer and converts image.crop to jpeg and webp formats", async () => {
+    const { storage, putCalls, buffers } = createInMemoryStorage()
+    const sourcePng = await make4x4Image("png")
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "sharp",
+      })
+    )
+
+    let idSeq = 0
+    const adapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset,
+      fetch: async () => {
+        const res = new Response(
+          streamFromChunks([
+            new Uint8Array(sourcePng.subarray(0, 16)),
+            new Uint8Array(sourcePng.subarray(16)),
+          ]),
+          {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          }
+        )
+        vi.spyOn(res, "arrayBuffer").mockImplementation(() => {
+          throw new Error("arrayBuffer must not be called")
+        })
+        return res
+      },
+      generateId: () => `0194b1a0-0000-7000-8000-00000000061${++idSeq}`,
+    })
+
+    const jpegCrop = await adapter.process(
+      makeMediaRequest({
+        operation: {
+          kind: "image.crop",
+          x: 1,
+          y: 1,
+          width: 2,
+          height: 2,
+          format: "jpeg",
+        },
+      })
+    )
+    expect(jpegCrop.asset?.mimeType).toBe("image/jpeg")
+    expect(putCalls[0]!.key).toMatch(/\.jpg$/)
+    expect((await sharp(buffers.get(putCalls[0]!.key)!).metadata()).format).toBe("jpeg")
+
+    const webpCrop = await adapter.process(
+      makeMediaRequest({
+        operation: {
+          kind: "image.crop",
+          x: 1,
+          y: 1,
+          width: 2,
+          height: 2,
+          format: "webp",
+        },
+      })
+    )
+    expect(webpCrop.asset?.mimeType).toBe("image/webp")
+    expect(putCalls[1]!.key).toMatch(/\.webp$/)
+    expect((await sharp(buffers.get(putCalls[1]!.key)!).metadata()).format).toBe("webp")
   })
 
   it("rejects out-of-bounds crop rectangles with non-retryable MediaError(invalid_input)", async () => {

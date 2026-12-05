@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   desc,
   eq,
   inArray,
@@ -12,6 +13,8 @@ import {
 
 import { db } from "@/lib/db"
 import { assets } from "@/lib/db/schema"
+
+import { DEFAULT_DERIVED_ASSET_TTL_MS } from "./validation"
 
 export type AssetRow = typeof assets.$inferSelect
 export type AssetSource = AssetRow["source"]
@@ -104,6 +107,8 @@ export type InsertDerivedAssetInput = {
 export async function insertDerivedAsset(
   input: InsertDerivedAssetInput
 ): Promise<AssetRow> {
+  const expiresAt =
+    input.expiresAt ?? new Date(Date.now() + DEFAULT_DERIVED_ASSET_TTL_MS)
   const [row] = await db
     .insert(assets)
     .values({
@@ -121,7 +126,7 @@ export async function insertDerivedAsset(
       source: "derived",
       status: "ready",
       provider: input.provider ?? "r2",
-      expiresAt: input.expiresAt,
+      expiresAt,
     })
     .returning()
 
@@ -202,6 +207,25 @@ export async function markAssetDeleted(
     .where(and(eq(assets.id, id), eq(assets.orgId, orgId)))
 }
 
+export async function markWorkflowAssetsDeleted(
+  workflowId: string,
+  orgId: string
+): Promise<number> {
+  const updated = await db
+    .update(assets)
+    .set({ status: "deleted", deletedAt: new Date() })
+    .where(
+      and(
+        eq(assets.workflowId, workflowId),
+        eq(assets.orgId, orgId),
+        inArray(assets.status, ["pending", "ready"])
+      )
+    )
+    .returning({ id: assets.id })
+
+  return updated.length
+}
+
 export async function listReadyOrgAssets(
   orgId: string,
   options: { limit?: number; mimePrefix?: string } = {}
@@ -241,27 +265,36 @@ export async function listAssetsForPurge(input: {
       : undefined
 
   const collected = new Map<string, Pick<AssetRow, "id" | "bucketKey">>()
-  const branchPredicates = [
-    and(
-      eq(assets.status, "pending"),
-      lt(assets.createdAt, input.pendingBefore),
-      excludeFilter
-    ),
-    and(
-      eq(assets.status, "deleted"),
-      isNotNull(assets.deletedAt),
-      lt(assets.deletedAt, input.deletedBefore),
-      excludeFilter
-    ),
-    and(
-      eq(assets.status, "ready"),
-      isNotNull(assets.expiresAt),
-      lt(assets.expiresAt, input.expiredBefore),
-      excludeFilter
-    ),
-  ]
+  const branches = [
+    {
+      where: and(
+        eq(assets.status, "pending"),
+        lt(assets.createdAt, input.pendingBefore),
+        excludeFilter
+      ),
+      orderBy: [asc(assets.createdAt), asc(assets.id)],
+    },
+    {
+      where: and(
+        eq(assets.status, "deleted"),
+        isNotNull(assets.deletedAt),
+        lt(assets.deletedAt, input.deletedBefore),
+        excludeFilter
+      ),
+      orderBy: [asc(assets.deletedAt), asc(assets.id)],
+    },
+    {
+      where: and(
+        eq(assets.status, "ready"),
+        isNotNull(assets.expiresAt),
+        lt(assets.expiresAt, input.expiredBefore),
+        excludeFilter
+      ),
+      orderBy: [asc(assets.expiresAt), asc(assets.id)],
+    },
+  ] as const
 
-  for (const predicate of branchPredicates) {
+  for (const branch of branches) {
     if (collected.size >= limit) break
     const rows = await db
       .select({
@@ -269,7 +302,8 @@ export async function listAssetsForPurge(input: {
         bucketKey: assets.bucketKey,
       })
       .from(assets)
-      .where(predicate)
+      .where(branch.where)
+      .orderBy(...branch.orderBy)
       .limit(limit - collected.size)
 
     for (const row of rows) {
