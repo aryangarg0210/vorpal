@@ -1,12 +1,7 @@
 "use client"
 
 import { memo, useCallback, useMemo } from "react"
-import {
-  useNodeConnections,
-  useNodesData,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react"
+import type { Node, NodeProps } from "@xyflow/react"
 import { CircleAlert, Lock } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -24,8 +19,8 @@ import {
   useFullValue,
   type FullValue,
 } from "@/features/flows/execution/ui/use-full-value"
+import { IMAGE_CROP_NODE_TYPE } from "../../definitions/image-crop"
 import { LLM_CHAT_NODE_TYPE } from "../../definitions/llm-chat"
-import { REQUEST_NODE_TYPE } from "../../definitions/request"
 import {
   nodeRegistry,
   type ControlDescriptor,
@@ -37,11 +32,18 @@ import {
   type ResolvedInputPort,
   type ResolvedOutputPort,
 } from "../../registries"
+import { extractAssetRefs } from "../asset-preview"
+import { ImageCropPreview, type CropRect } from "../crop-preview"
 import { NodeGroup } from "../node-group"
 import { NodeHeader } from "../node-header"
 import { NodeMenu } from "../node-menu"
 import { NodeShell } from "../node-shell"
 import { PortRow } from "../port-row"
+import {
+  useTargetUpstreamMap,
+  useUpstreamPortValue,
+  type UpstreamPort,
+} from "../use-upstream-value"
 import { useLlmNode } from "./use-llm-node"
 
 /**
@@ -99,30 +101,11 @@ function LlmNodeImpl({
 
   // Which inputs have an edge landing on them. Resolution needs this to lock a
   // wired port's editor and swap its placeholder for `connectedPlaceholder`.
-  const connections = useNodeConnections({ id, handleType: "target" })
+  const upstreamOf = useTargetUpstreamMap(id)
   const wiredInputs = useMemo(
-    () =>
-      new Set(
-        connections
-          .map((connection) => connection.targetHandle)
-          .filter((handle): handle is string => handle != null)
-      ),
-    [connections]
+    () => new Set(upstreamOf.keys()),
+    [upstreamOf]
   )
-  // Which upstream port feeds each wired input, so the row can show the value
-  // arriving there instead of whatever was typed before the wire went in.
-  const upstreamOf = useMemo(() => {
-    const map = new Map<PortId, Upstream>()
-    for (const connection of connections) {
-      if (connection.targetHandle && connection.sourceHandle) {
-        map.set(connection.targetHandle, {
-          nodeId: connection.source,
-          portId: connection.sourceHandle,
-        })
-      }
-    }
-    return map
-  }, [connections])
 
   // Resolution allocates per call and this runs for every node on every render
   // of the canvas, so memoising it is what keeps a hundred nodes cheap.
@@ -149,6 +132,13 @@ function LlmNodeImpl({
       actions.setValue(portId, value)
     },
     [actions, selectorPortId]
+  )
+
+  const handleCommitCrop = useCallback(
+    (rect: CropRect) => {
+      actions.setValues(rect)
+    },
+    [actions]
   )
 
   if (!definition || !resolved) {
@@ -180,12 +170,30 @@ function LlmNodeImpl({
       ? (liveRun?.error ?? "This step failed.")
       : null
 
+  const cropRect =
+    definition.type === IMAGE_CROP_NODE_TYPE
+      ? {
+          x: typeof instance.values.x === "number" ? instance.values.x : undefined,
+          y: typeof instance.values.y === "number" ? instance.values.y : undefined,
+          width:
+            typeof instance.values.width === "number"
+              ? instance.values.width
+              : undefined,
+          height:
+            typeof instance.values.height === "number"
+              ? instance.values.height
+              : undefined,
+        }
+      : undefined
+
   const renderInput = (port: ResolvedInputPort) => (
     <InputRow
       key={port.id}
       port={port}
       upstream={upstreamOf.get(port.id)}
       runValues={runValues}
+      cropRect={port.id === "image" ? cropRect : undefined}
+      onCommitCrop={port.id === "image" && cropRect ? handleCommitCrop : undefined}
       onCommit={handleCommit}
     />
   )
@@ -303,36 +311,39 @@ function displayable(
   return JSON.stringify(value, null, 2)
 }
 
-type Upstream = { nodeId: string; portId: PortId }
-
 type InputRowProps = {
   port: ResolvedInputPort
-  upstream: Upstream | undefined
+  upstream: UpstreamPort | undefined
   runValues: NodeRunValues | undefined
+  cropRect?: {
+    x: number | undefined
+    y: number | undefined
+    width: number | undefined
+    height: number | undefined
+  }
+  onCommitCrop?: (rect: CropRect) => void
   onCommit: (portId: PortId, value: PortValue) => void
 }
 
-function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
+function InputRowImpl({
+  port,
+  upstream,
+  runValues,
+  cropRect,
+  onCommitCrop,
+  onCommit,
+}: InputRowProps) {
   const commit = useCallback(
     (value: PortValue) => onCommit(port.id, value),
     [onCommit, port.id]
   )
 
   const wired = port.binding === "wired"
-
-  // A Request field's value is already in the document, so it can be shown
-  // before anything runs. Anything computed only exists once it has run.
-  const upstreamNode = useNodesData<Node<NodeInstanceData>>(
-    upstream?.nodeId ?? ""
-  )
-  const fromRequest =
-    wired && upstream && upstreamNode?.data?.type === REQUEST_NODE_TYPE
-      ? upstreamNode.data.values?.[upstream.portId]
-      : undefined
-  const hasRequestValue = !isEmpty(fromRequest)
+  const upstreamResolved = useUpstreamPortValue(upstream, wired, port.id)
+  const hasUpstreamValue = upstreamResolved.source !== null
 
   const lastRun = useFullValue(
-    wired && !hasRequestValue ? runValues?.inputs[port.id] : undefined,
+    wired && !hasUpstreamValue ? runValues?.inputs[port.id] : undefined,
     sourcesOf(runValues?.inputSources[port.id]),
     "inputs",
     port.id
@@ -344,9 +355,12 @@ function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
   if (wired) {
     // Never the stored manual value: the run ignores it once a wire lands, so
     // showing it would put words in the box the model never sees.
-    if (hasRequestValue) {
-      value = fromRequest
+    if (upstreamResolved.source === "request") {
+      value = upstreamResolved.value as PortValue
       hint = "From Request"
+    } else if (upstreamResolved.source === "upstream") {
+      value = displayable(upstreamResolved.value, port.control)
+      hint = "From upstream"
     } else if (!isEmpty(lastRunValue)) {
       value = displayable(lastRunValue, port.control)
       hint = "From last run"
@@ -358,7 +372,12 @@ function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
   // A wired port's editor is disabled, so `connectedPlaceholder` is the only
   // text the user reads on that row — swap it in rather than leaving the
   // "Enter your prompt…" invitation under a control nobody can type into.
-  const status = statusPlaceholder(lastRun)
+  const status = statusPlaceholder(
+    upstreamResolved.source === "upstream" ||
+      upstreamResolved.full.status !== "ready"
+      ? upstreamResolved.full
+      : lastRun
+  )
   const control = useMemo(() => {
     if (port.control === null) return null
     if (!wired) return port.control
@@ -373,22 +392,37 @@ function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
     return { ...port.control, placeholder: port.control.connectedPlaceholder }
   }, [port.control, wired, status])
 
+  const cropAsset =
+    cropRect && onCommitCrop ? extractAssetRefs(value)[0] : undefined
+
   return (
-    <PortRow
-      portId={port.id}
-      label={port.required ? `${port.label}*` : port.label}
-      types={port.types}
-      arity={port.arity}
-      validation={port.validation}
-      description={port.tooltip ?? port.description}
-      direction="input"
-      control={control}
-      value={value}
-      readOnly={!port.editable}
-      hint={hint}
-      onCommit={commit}
-      showHandle={port.connectable}
-    />
+    <>
+      <PortRow
+        portId={port.id}
+        label={port.required ? `${port.label}*` : port.label}
+        types={port.types}
+        arity={port.arity}
+        validation={port.validation}
+        description={port.tooltip ?? port.description}
+        direction="input"
+        control={control}
+        value={value}
+        readOnly={!port.editable}
+        hint={hint}
+        onCommit={commit}
+        showHandle={port.connectable}
+      />
+      {cropAsset && cropRect && onCommitCrop ? (
+        <ImageCropPreview
+          asset={cropAsset}
+          x={cropRect.x}
+          y={cropRect.y}
+          width={cropRect.width}
+          height={cropRect.height}
+          onCommitRect={onCommitCrop}
+        />
+      ) : null}
+    </>
   )
 }
 
@@ -429,7 +463,10 @@ function OutputRowImpl({
   const control = useMemo(() => {
     if (!port.preview) return null
     const placeholder =
-      status ?? port.preview.connectedPlaceholder ?? port.preview.placeholder
+      status ??
+      port.preview.connectedPlaceholder ??
+      port.preview.placeholder ??
+      "No output yet"
     return { ...port.preview, placeholder, connectedPlaceholder: placeholder }
   }, [port.preview, status])
 
@@ -438,6 +475,7 @@ function OutputRowImpl({
       portId={port.id}
       label={port.label}
       types={port.types}
+      arity={port.arity}
       description={port.tooltip ?? port.description}
       direction="output"
       control={control}

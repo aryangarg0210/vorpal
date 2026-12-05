@@ -1,24 +1,22 @@
 "use client"
 
 import { memo, useEffect, useRef, useState } from "react"
-import { Loader2, Upload, X } from "lucide-react"
+import { Loader2, Upload } from "lucide-react"
 
 import { toast } from "@/components/ui/toast"
 import { uploadAssetFile } from "@/lib/storage/upload-client"
 import { cn } from "@/lib/utils"
 import {
   acceptedMimePrefixes,
-  isAssetRef,
   PORT_TYPES,
   type AssetRef,
   type PortValue,
 } from "../../registries"
-import { Icon } from "../icons"
+import { AssetPreview, extractAssetRefs } from "../asset-preview"
 import type { ControlProps } from "./types"
 
 function toAssets(value: PortValue | undefined): AssetRef[] {
-  if (Array.isArray(value)) return (value as unknown[]).filter(isAssetRef)
-  return isAssetRef(value) ? [value] : []
+  return extractAssetRefs(value)
 }
 
 function toAcceptAttr(prefixes: readonly string[]): string | undefined {
@@ -80,7 +78,7 @@ function UploadControlImpl({
   )
 
   const interactive = !disabled && !uploading
-  const showUploadButton = !(disabled && assets.length > 0)
+  const showPreview = control.kind !== "upload" || control.preview !== false
 
   const commitAssets = (next: AssetRef[]) => {
     latestAssetsRef.current = next
@@ -180,7 +178,13 @@ function UploadControlImpl({
 
   return (
     <div className="flex flex-col gap-2">
-      {showUploadButton ? (
+      {disabled ? (
+        assets.length === 0 ? (
+          <div className="rounded-md border border-dashed border-border/70 bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground/80">
+            {control.connectedPlaceholder ?? "Supplied by wired input…"}
+          </div>
+        ) : null
+      ) : (
         <>
           <input
             ref={inputRef}
@@ -238,50 +242,14 @@ function UploadControlImpl({
             )}
           </button>
         </>
-      ) : null}
+      )}
 
-      {assets.length > 0 ? (
-        // `nowheel` and `nopan` prevent React Flow from zooming/panning the canvas.
-        <div className="nodrag nowheel nopan -mx-0.5 flex gap-2 overflow-x-auto px-0.5 pb-1">
-          {assets.map((asset) => {
-            const previewUrl =
-              asset.thumbnailUrl ??
-              (asset.mimeType.startsWith("image/") ? asset.url : undefined)
-
-            return (
-              <div
-                key={asset.id}
-                className="group relative size-14 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
-                title={asset.name ?? asset.mimeType}
-              >
-                {previewUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={previewUrl}
-                    alt={asset.name ?? ""}
-                    className="size-full object-cover"
-                  />
-                ) : (
-                  <div className="grid size-full place-items-center text-muted-foreground">
-                    <Icon name={PORT_TYPES[types[0]]?.icon} className="size-4" />
-                  </div>
-                )}
-
-                {!disabled ? (
-                  <button
-                    type="button"
-                    aria-label={`Remove ${asset.name ?? "attachment"}`}
-                    onClick={() => remove(asset.id)}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full bg-background/90 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
-                  >
-                    <X className="size-2.5" />
-                  </button>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
+      {showPreview ? (
+        <AssetPreview
+          assets={assets}
+          onRemove={!disabled ? remove : undefined}
+          fallbackIconName={PORT_TYPES[types[0]]?.icon}
+        />
       ) : null}
     </div>
   )

@@ -22,9 +22,10 @@ export const imageCropNode = defineNode({
   groups: [{ id: "settings", label: "Settings", collapsed: true, order: 10 }],
   inputs: [
     input.image("image", {
-      label: "Image",
+      label: "Input Image",
       required: true,
       order: 0,
+      control: { kind: "upload", preview: false, placeholder: "Upload Image" },
     }),
     input.number("x", {
       label: "X",

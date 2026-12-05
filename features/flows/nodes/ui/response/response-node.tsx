@@ -20,10 +20,16 @@ import {
   type ResolvedInputPort,
 } from "../../registries"
 import { Spinner } from "@/components/ui/spinner"
+import { AssetPreview, extractAssetRefs } from "../asset-preview"
 import { CopyButton } from "../copy-button"
 import { NodeHeader } from "../node-header"
 import { NodeShell } from "../node-shell"
 import { PortHandle } from "../port-handle"
+import {
+  useTargetUpstreamMap,
+  useUpstreamPortValue,
+  type UpstreamPort,
+} from "../use-upstream-value"
 
 /**
  * Response — the flow's exit.
@@ -76,6 +82,8 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
     [definition, instance]
   )
 
+  const upstreamOf = useTargetUpstreamMap(id)
+
   if (!definition || !resolved) {
     return (
       <NodeShell selected={selected} runState="idle">
@@ -107,6 +115,7 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
             <ResultField
               key={port.id}
               port={port}
+              upstream={upstreamOf.get(port.id)}
               // The run keys its answer by field label; see `LatestResponse`.
               value={
                 response.status === "succeeded"
@@ -147,11 +156,32 @@ function ResponseNodeImpl({ id, data, selected }: NodeProps<ResponseNodeType>) {
 
 type ResultFieldProps = {
   port: ResolvedInputPort
+  upstream: UpstreamPort | undefined
   value: unknown
   response: LatestResponse
 }
 
-function ResultFieldImpl({ port, value, response }: ResultFieldProps) {
+function ResultFieldImpl({
+  port,
+  upstream,
+  value,
+  response,
+}: ResultFieldProps) {
+  const canPreviewUpstream =
+    value === undefined &&
+    response.status !== "running" &&
+    response.status !== "failed"
+
+  const upstreamResolved = useUpstreamPortValue(
+    upstream,
+    canPreviewUpstream,
+    port.id
+  )
+  const effectiveValue =
+    value !== undefined ? value : upstreamResolved.value
+
+  const assets = extractAssetRefs(effectiveValue)
+
   return (
     <div className="relative px-3 py-1.5">
       {/* Pinned to the node's edge rather than the card's, so an edge lands on
@@ -178,13 +208,11 @@ function ResultFieldImpl({ port, value, response }: ResultFieldProps) {
           </span>
         </div>
 
-        {/*
-          A flat read-only box rather than a `ControlRenderer`. The controls are
-          editors keyed to a type, and a result may be an image or an audio clip
-          as easily as text — a disabled textarea holding "[object Object]" is
-          worse than nothing.
-        */}
-        {value === undefined || value === null || value === "" ? (
+        {assets.length > 0 ? (
+          <AssetPreview assets={assets} className="mt-1.5" />
+        ) : effectiveValue === undefined ||
+          effectiveValue === null ||
+          effectiveValue === "" ? (
           <div className="mt-1.5 flex items-center gap-1.5 rounded-md bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground/70">
             {response.status === "running" ? (
               <>
@@ -202,7 +230,9 @@ function ResultFieldImpl({ port, value, response }: ResultFieldProps) {
         ) : (
           <ResultValue
             text={
-              typeof value === "string" ? value : JSON.stringify(value, null, 2)
+              typeof effectiveValue === "string"
+                ? effectiveValue
+                : JSON.stringify(effectiveValue, null, 2)
             }
           />
         )}
