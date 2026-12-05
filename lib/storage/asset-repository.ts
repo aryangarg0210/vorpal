@@ -75,6 +75,49 @@ export async function insertPendingAsset(input: {
   return row
 }
 
+export type InsertDerivedAssetInput = {
+  id: string
+  orgId: string
+  userId?: string
+  workflowId?: string
+  bucketKey: string
+  filename?: string
+  mimeType: string
+  bytes: number
+  width?: number
+  height?: number
+  durationMs?: number
+  provider?: string
+  expiresAt?: Date
+}
+
+export async function insertDerivedAsset(
+  input: InsertDerivedAssetInput
+): Promise<AssetRow> {
+  const [row] = await db
+    .insert(assets)
+    .values({
+      id: input.id,
+      orgId: input.orgId,
+      userId: input.userId,
+      workflowId: input.workflowId,
+      bucketKey: input.bucketKey,
+      filename: input.filename,
+      mimeType: input.mimeType,
+      bytes: input.bytes,
+      width: input.width,
+      height: input.height,
+      durationMs: input.durationMs,
+      source: "derived",
+      status: "ready",
+      provider: input.provider ?? "r2",
+      expiresAt: input.expiresAt,
+    })
+    .returning()
+
+  return row
+}
+
 export async function findAssetForOrg(
   assetId: string,
   orgId: string
