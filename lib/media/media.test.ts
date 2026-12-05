@@ -1464,6 +1464,116 @@ describe("createTransloaditAdapter", () => {
       retryable: false,
     })
   })
+
+  it("falls back to config.transloadit.exportCredentials lazily and lets empty string override force free-tier mode", async () => {
+    const originalEnv = { ...process.env }
+    try {
+      process.env.TRANSLOADIT_EXPORT_CREDENTIALS = "env_r2_creds"
+
+      const { storage } = createInMemoryStorage()
+      const { client, calls } = makeFakeTransloaditClient(async () => ({
+        assembly_id: "asm_env_creds",
+        ok: "ASSEMBLY_COMPLETED",
+        results: {
+          upscaled: [
+            {
+              name: "upscaled.png",
+              mime: "image/png",
+              size: 128,
+              signed_ssl_url: "https://api.transloadit.com/results/signed.png",
+            },
+          ],
+        },
+      }))
+      const insertDerivedAsset = vi.fn(async (input) =>
+        makeFakeAssetRow({
+          id: input.id,
+          orgId: input.orgId,
+          workflowId: input.workflowId ?? null,
+          bucketKey: input.bucketKey,
+          filename: input.filename ?? null,
+          mimeType: input.mimeType,
+          bytes: input.bytes,
+          provider: input.provider ?? "r2",
+        })
+      )
+      const ingestSpy = vi.fn(async (input) => ({
+        id: "ingested_signed",
+        url: "https://r2.example.test/ingested_signed.png",
+        mimeType: input.mimeType ?? "image/png",
+        bytes: input.bytes ?? 128,
+      }))
+
+      const envAdapter = createTransloaditAdapter({
+        client,
+        storage,
+        ingest: ingestSpy,
+        insertDerivedAsset,
+        generateId: () => "0194b1a0-0000-7000-8000-000000000404",
+      })
+      await envAdapter.process(
+        makeMediaRequest({ operation: { kind: "image.upscale", scale: 2 } })
+      )
+
+      expect(calls[0]!.params?.steps).toMatchObject({
+        stored: {
+          robot: "/cloudflare/store",
+          use: "upscaled",
+          credentials: "env_r2_creds",
+        },
+      })
+      expect(ingestSpy).not.toHaveBeenCalled()
+
+      const forcedFreeAdapter = createTransloaditAdapter({
+        client,
+        storage,
+        ingest: ingestSpy,
+        insertDerivedAsset,
+        exportCredentials: "",
+      })
+      await forcedFreeAdapter.process(
+        makeMediaRequest({ operation: { kind: "image.upscale", scale: 2 } })
+      )
+
+      expect("stored" in (calls[1]!.params?.steps ?? {})).toBe(false)
+      expect(ingestSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://api.transloadit.com/results/signed.png",
+        }),
+        expect.anything()
+      )
+    } finally {
+      process.env = originalEnv
+    }
+  })
+
+  it("rejects NaN and non-finite crop or resize dimensions deterministically", async () => {
+    const { storage } = createInMemoryStorage()
+    const { client, calls } = makeFakeTransloaditClient(async () => ({
+      assembly_id: "asm_never",
+      ok: "ASSEMBLY_COMPLETED",
+    }))
+    const adapter = createTransloaditAdapter({ client, storage })
+
+    const invalidOps: Array<MediaRequest["operation"]> = [
+      { kind: "image.crop", x: Number.NaN, y: 0, width: 10, height: 10 },
+      { kind: "image.crop", x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 10 },
+      { kind: "image.resize", width: Number.NaN },
+      { kind: "image.resize", height: Number.POSITIVE_INFINITY },
+    ]
+
+    for (const operation of invalidOps) {
+      await expect(
+        adapter.process(makeMediaRequest({ operation }))
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        code: "invalid_input",
+        retryable: false,
+      })
+    }
+
+    expect(calls).toHaveLength(0)
+  })
 })
 
 describe("verifyTransloaditSignature", () => {

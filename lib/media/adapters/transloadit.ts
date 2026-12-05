@@ -341,6 +341,10 @@ function buildProcessingSteps(
   switch (operation.kind) {
     case "image.crop": {
       if (
+        !Number.isFinite(operation.x) ||
+        !Number.isFinite(operation.y) ||
+        !Number.isFinite(operation.width) ||
+        !Number.isFinite(operation.height) ||
         operation.x < 0 ||
         operation.y < 0 ||
         operation.width <= 0 ||
@@ -380,8 +384,10 @@ function buildProcessingSteps(
         )
       }
       if (
-        (operation.width !== undefined && operation.width <= 0) ||
-        (operation.height !== undefined && operation.height <= 0)
+        (operation.width !== undefined &&
+          (!Number.isFinite(operation.width) || operation.width <= 0)) ||
+        (operation.height !== undefined &&
+          (!Number.isFinite(operation.height) || operation.height <= 0))
       ) {
         throw new MediaError(
           "invalid_input",
@@ -694,7 +700,7 @@ async function copyBackResult(params: {
 }): Promise<MediaResult> {
   const { request, assembly, outputStepName, deps } = params
   const file = assembly.results?.[outputStepName]?.[0]
-  const externalUrl = file?.ssl_url ?? file?.url
+  const externalUrl = file?.signed_ssl_url ?? file?.ssl_url ?? file?.url
   if (!externalUrl) {
     throw new MediaError(
       "upstream",
@@ -739,7 +745,6 @@ export function createTransloaditAdapter(
   deps: TransloaditAdapterDeps
 ): MediaAdapter {
   let cachedClient: TransloaditClientLike | undefined = deps.client
-  const exportCredentials = deps.exportCredentials?.trim() || undefined
 
   function getClient(): TransloaditClientLike {
     if (cachedClient) return cachedClient
@@ -764,6 +769,9 @@ export function createTransloaditAdapter(
     async process(request) {
       throwIfAborted(request.abortSignal)
 
+      const exportCredentials =
+        (deps.exportCredentials ?? config.transloadit.exportCredentials).trim() ||
+        undefined
       const built = buildProcessingSteps(request.operation, request.asset.url)
       const steps: Record<string, TransloaditStep> = { ...built.steps }
 
