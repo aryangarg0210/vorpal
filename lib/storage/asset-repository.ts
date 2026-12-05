@@ -1,4 +1,14 @@
-import { and, desc, eq, inArray, isNotNull, like, lt, or, sql } from "drizzle-orm"
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  like,
+  lt,
+  notInArray,
+  sql,
+} from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import { assets } from "@/lib/db/schema"
@@ -220,35 +230,57 @@ export async function listAssetsForPurge(input: {
   deletedBefore: Date
   expiredBefore: Date
   limit?: number
+  excludeIds?: readonly string[]
 }): Promise<Pick<AssetRow, "id" | "bucketKey">[]> {
   const limit = input.limit ?? 500
   if (limit <= 0) return []
 
-  return db
-    .select({
-      id: assets.id,
-      bucketKey: assets.bucketKey,
-    })
-    .from(assets)
-    .where(
-      or(
-        and(
-          eq(assets.status, "pending"),
-          lt(assets.createdAt, input.pendingBefore)
-        ),
-        and(
-          eq(assets.status, "deleted"),
-          isNotNull(assets.deletedAt),
-          lt(assets.deletedAt, input.deletedBefore)
-        ),
-        and(
-          eq(assets.status, "ready"),
-          isNotNull(assets.expiresAt),
-          lt(assets.expiresAt, input.expiredBefore)
-        )
-      )
-    )
-    .limit(limit)
+  const excludeFilter =
+    input.excludeIds && input.excludeIds.length > 0
+      ? notInArray(assets.id, [...input.excludeIds])
+      : undefined
+
+  const collected = new Map<string, Pick<AssetRow, "id" | "bucketKey">>()
+  const branchPredicates = [
+    and(
+      eq(assets.status, "pending"),
+      lt(assets.createdAt, input.pendingBefore),
+      excludeFilter
+    ),
+    and(
+      eq(assets.status, "deleted"),
+      isNotNull(assets.deletedAt),
+      lt(assets.deletedAt, input.deletedBefore),
+      excludeFilter
+    ),
+    and(
+      eq(assets.status, "ready"),
+      isNotNull(assets.expiresAt),
+      lt(assets.expiresAt, input.expiredBefore),
+      excludeFilter
+    ),
+  ]
+
+  for (const predicate of branchPredicates) {
+    if (collected.size >= limit) break
+    const rows = await db
+      .select({
+        id: assets.id,
+        bucketKey: assets.bucketKey,
+      })
+      .from(assets)
+      .where(predicate)
+      .limit(limit - collected.size)
+
+    for (const row of rows) {
+      if (!collected.has(row.id)) {
+        collected.set(row.id, row)
+      }
+      if (collected.size >= limit) break
+    }
+  }
+
+  return [...collected.values()]
 }
 
 export async function hardDeleteAssetsByIds(

@@ -500,4 +500,115 @@ describe("purgeStaleAssets", () => {
     })
     expect(hardDeleteAssetsByIds).not.toHaveBeenCalled()
   })
+
+  it("drains multiple batches, excludes failed IDs from subsequent queries, and respects maxBatches", async () => {
+    const storage = createMockStorage()
+    vi.mocked(storage.deleteObjects).mockImplementation(async (keys) => {
+      if (keys.length > 1 || keys[0] === "orgs/o1/fail.png") {
+        throw new Error("r2 error")
+      }
+    })
+
+    const allRows = [
+      { id: "asset_1", bucketKey: "orgs/o1/ok1.png" },
+      { id: "asset_2", bucketKey: "orgs/o1/fail.png" },
+      { id: "asset_3", bucketKey: "orgs/o1/ok3.png" },
+    ]
+    const purgedIds = new Set<string>()
+    const listAssetsForPurge = vi.fn(
+      async (input: {
+        limit: number
+        excludeIds?: readonly string[]
+      }): Promise<Array<{ id: string; bucketKey: string }>> => {
+        const excluded = new Set(input.excludeIds ?? [])
+        return allRows
+          .filter((row) => !purgedIds.has(row.id) && !excluded.has(row.id))
+          .slice(0, input.limit)
+      }
+    )
+    const hardDeleteAssetsByIds = vi.fn(async (ids: readonly string[]) => {
+      for (const id of ids) purgedIds.add(id)
+      return ids.length
+    })
+
+    const result = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+      batchSize: 2,
+      maxBatches: 5,
+    })
+
+    expect(listAssetsForPurge).toHaveBeenCalledTimes(2)
+    expect(listAssetsForPurge.mock.calls[1]?.[0].excludeIds).toEqual([
+      "asset_2",
+    ])
+    expect(hardDeleteAssetsByIds).toHaveBeenNthCalledWith(1, ["asset_1"])
+    expect(hardDeleteAssetsByIds).toHaveBeenNthCalledWith(2, ["asset_3"])
+    expect(result).toEqual({
+      scannedCount: 3,
+      deletedCount: 2,
+      failedCount: 1,
+    })
+
+    const cappedStorage = createMockStorage()
+    const cappedList = vi.fn(async () => [
+      { id: "x1", bucketKey: "k1" },
+      { id: "x2", bucketKey: "k2" },
+    ])
+    const cappedDelete = vi.fn(async (ids: readonly string[]) => ids.length)
+    const cappedResult = await purgeStaleAssets({
+      storage: cappedStorage,
+      listAssetsForPurge: cappedList,
+      hardDeleteAssetsByIds: cappedDelete,
+      batchSize: 2,
+      maxBatches: 2,
+    })
+    expect(cappedList).toHaveBeenCalledTimes(2)
+    expect(cappedResult).toEqual({
+      scannedCount: 4,
+      deletedCount: 4,
+      failedCount: 0,
+    })
+  })
+
+  it("chunks storage.deleteObjects into <= 1000 key chunks when batchSize > 1000", async () => {
+    const storage = createMockStorage()
+    const candidates = Array.from({ length: 1200 }, (_, i) => ({
+      id: `asset_${i}`,
+      bucketKey: `orgs/o1/key_${i}.png`,
+    }))
+
+    const listAssetsForPurge = vi
+      .fn<
+        () => Promise<Array<{ id: string; bucketKey: string }>>
+      >()
+      .mockResolvedValueOnce(candidates)
+      .mockResolvedValueOnce([])
+    const hardDeleteAssetsByIds = vi.fn(
+      async (ids: readonly string[]) => ids.length
+    )
+
+    const result = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+      batchSize: 1200,
+    })
+
+    expect(storage.deleteObjects).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(storage.deleteObjects).mock.calls[0]?.[0]).toHaveLength(
+      1000
+    )
+    expect(vi.mocked(storage.deleteObjects).mock.calls[1]?.[0]).toHaveLength(
+      200
+    )
+    expect(hardDeleteAssetsByIds).toHaveBeenCalledOnce()
+    expect(hardDeleteAssetsByIds.mock.calls[0]?.[0]).toHaveLength(1200)
+    expect(result).toEqual({
+      scannedCount: 1200,
+      deletedCount: 1200,
+      failedCount: 0,
+    })
+  })
 })
