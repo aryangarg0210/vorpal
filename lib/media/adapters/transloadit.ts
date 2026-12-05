@@ -373,19 +373,35 @@ function buildProcessingSteps(
           { retryable: false }
         )
       }
+      const cropStep: Record<string, unknown> = {
+        robot: "/image/resize",
+        use: "imported",
+        crop: {
+          x1: operation.x,
+          y1: operation.y,
+          x2: operation.x + operation.width,
+          y2: operation.y + operation.height,
+        },
+      }
+      if (operation.format !== undefined) {
+        if (
+          operation.format !== "png" &&
+          operation.format !== "jpeg" &&
+          operation.format !== "webp"
+        ) {
+          throw new MediaError(
+            "invalid_input",
+            'Crop format must be "png", "jpeg", or "webp".',
+            { retryable: false }
+          )
+        }
+        cropStep.format =
+          operation.format === "jpeg" ? "jpg" : operation.format
+      }
       return {
         steps: {
           imported,
-          cropped: {
-            robot: "/image/resize",
-            use: "imported",
-            crop: {
-              x1: operation.x,
-              y1: operation.y,
-              x2: operation.x + operation.width,
-              y2: operation.y + operation.height,
-            },
-          },
+          cropped: cropStep as TransloaditStep,
         },
         outputStepName: "cropped",
         returnsJsonOnly: false,

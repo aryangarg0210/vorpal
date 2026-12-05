@@ -329,6 +329,52 @@ describe("createMediaExecutor", () => {
       )
     ).rejects.toBeInstanceOf(PermanentExecutorError)
   })
+
+  it("forwards valid format on image.crop and rejects invalid format", async () => {
+    const croppedAsset = makeAsset("cropped_webp")
+    const { processor, requests } = makeFakeProcessor(() => ({
+      asset: croppedAsset,
+      costUsdMicros: 0,
+      provider: "sharp",
+    }))
+
+    const cropExecutor = createMediaExecutor("image.crop", toCropOperation, {
+      processor,
+    })
+
+    await cropExecutor.execute(
+      makeInput("image.crop", {
+        image: makeAsset("src_crop"),
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 80,
+        format: "webp",
+      })
+    )
+
+    expect(requests[0]?.operation).toEqual({
+      kind: "image.crop",
+      x: 0,
+      y: 0,
+      width: 120,
+      height: 80,
+      format: "webp",
+    })
+
+    await expect(
+      cropExecutor.execute(
+        makeInput("image.crop", {
+          image: makeAsset("src_crop"),
+          x: 0,
+          y: 0,
+          width: 120,
+          height: 80,
+          format: "gif",
+        })
+      )
+    ).rejects.toBeInstanceOf(PermanentExecutorError)
+  })
 })
 
 describe("media node definitions, executors & planExecution", () => {

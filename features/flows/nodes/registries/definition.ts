@@ -36,9 +36,10 @@ import {
  * Globally unique and permanent. It is written into every saved graph, so
  * renaming one orphans nodes; deprecate and `supersededBy` instead.
  *
- * Dotted namespace, lower kebab within a segment: `llm.chat`, `image.crop`,
- * `browser.navigate`. The namespace is what keeps a third-party node from
- * colliding with ours once plugins land.
+ * Dotted namespace, lower-case alphanumeric segments separated by `.`, `-`, or
+ * `_`: `llm.chat`, `image.crop`, `image.bg_remove`, `browser.navigate`. The
+ * namespace is what keeps a third-party node from colliding with ours once
+ * plugins land.
  */
 export type NodeTypeId = string
 

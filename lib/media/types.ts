@@ -34,6 +34,7 @@ export type MediaOperation =
       y: number
       width: number
       height: number
+      format?: "png" | "jpeg" | "webp"
     }
   | {
       kind: "image.resize"

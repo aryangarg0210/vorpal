@@ -89,6 +89,18 @@ function validateOperation(operation: MediaOperation): SharpOperation {
           { retryable: false }
         )
       }
+      if (
+        operation.format !== undefined &&
+        operation.format !== "png" &&
+        operation.format !== "jpeg" &&
+        operation.format !== "webp"
+      ) {
+        throw new MediaError(
+          "invalid_input",
+          'Crop format must be "png", "jpeg", or "webp".',
+          { retryable: false }
+        )
+      }
       return operation
     }
 
@@ -351,7 +363,11 @@ export function createSharpAdapter(deps: SharpAdapterDeps): MediaAdapter {
         }
       }
 
-      const output = resolveOutputFormat(meta.format)
+      const output = resolveOutputFormat(
+        operation.kind === "image.crop" && operation.format
+          ? operation.format
+          : meta.format
+      )
       let pipeline = sharp(inputBuffer)
 
       if (operation.kind === "image.crop") {

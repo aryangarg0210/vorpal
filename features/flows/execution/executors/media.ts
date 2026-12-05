@@ -97,6 +97,8 @@ export function createMediaExecutor<T extends MediaOperation>(
   }
 }
 
+const CROP_FORMATS = new Set(["png", "jpeg", "webp"])
+
 export function toCropOperation(
   values: Readonly<Record<PortId, PortValue>>
 ): Extract<MediaOperation, { kind: "image.crop" }> {
@@ -123,7 +125,26 @@ export function toCropOperation(
     )
   }
 
-  return { kind: "image.crop", x, y, width, height }
+  const rawFormat = values.format
+  let format: "png" | "jpeg" | "webp" | undefined
+  if (rawFormat !== undefined && rawFormat !== null && rawFormat !== "") {
+    if (typeof rawFormat !== "string" || !CROP_FORMATS.has(rawFormat)) {
+      throw new PermanentExecutorError(
+        IMAGE_CROP_NODE_TYPE,
+        'Crop format must be "png", "jpeg", or "webp".'
+      )
+    }
+    format = rawFormat as "png" | "jpeg" | "webp"
+  }
+
+  return {
+    kind: "image.crop",
+    x,
+    y,
+    width,
+    height,
+    ...(format ? { format } : {}),
+  }
 }
 
 export function toEnhanceOperation(
