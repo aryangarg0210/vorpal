@@ -77,6 +77,13 @@ export type TransloaditClientLike = {
   ): Promise<TransloaditAssemblyLike>
 }
 
+export type TransloaditWaitpointPort = {
+  createToken(): PromiseLike<{ id: string }>
+  waitForToken<T = TransloaditAssemblyLike>(token: {
+    id: string
+  }): PromiseLike<{ ok: boolean; output?: T; error?: unknown }>
+}
+
 export type TransloaditAdapterDeps = {
   client?: TransloaditClientLike
   storage: ObjectStoragePort
@@ -86,6 +93,16 @@ export type TransloaditAdapterDeps = {
   authKey?: string
   authSecret?: string
   generateId?: () => string
+  notifyBaseUrl?: string
+  waitpoint?: TransloaditWaitpointPort
+}
+
+export type TransloaditWebhookDeps = {
+  webhookSecret?: string
+  completeToken?: (
+    tokenId: string,
+    payload: TransloaditAssemblyLike
+  ) => Promise<unknown>
 }
 
 const SUPPORTED_OPERATIONS = new Set<MediaOperationKind>([
@@ -741,6 +758,84 @@ async function copyBackResult(params: {
   }
 }
 
+async function executeAssembly(params: {
+  client: TransloaditClientLike
+  steps: Record<string, TransloaditStep>
+  notifyBaseUrl?: string
+  waitpoint?: TransloaditWaitpointPort
+  signal?: AbortSignal
+}): Promise<TransloaditAssemblyLike> {
+  const { client, steps, signal } = params
+  const baseUrl = params.notifyBaseUrl?.trim().replace(/\/+$/, "")
+  const waitpoint = baseUrl ? params.waitpoint : undefined
+
+  if (!waitpoint || !baseUrl) {
+    try {
+      return await client.createAssembly({
+        params: { steps: steps as CreateAssemblyParams["steps"] },
+        waitForCompletion: true,
+        expectedUploads: 0,
+        signal,
+      })
+    } catch (error) {
+      toMediaError(error, signal)
+    }
+  }
+
+  let token: { id: string }
+  try {
+    token = await waitpoint.createToken()
+  } catch (error) {
+    toMediaError(error, signal)
+  }
+
+  const notifyUrl = `${baseUrl}/api/webhooks/transloadit?tokenId=${encodeURIComponent(token.id)}`
+  let initialAssembly: TransloaditAssemblyLike
+  try {
+    initialAssembly = await client.createAssembly({
+      params: {
+        steps: steps as CreateAssemblyParams["steps"],
+        notify_url: notifyUrl,
+      },
+      waitForCompletion: false,
+      expectedUploads: 0,
+      signal,
+    })
+  } catch (error) {
+    toMediaError(error, signal)
+  }
+
+  assertAssemblySucceeded(initialAssembly, signal)
+
+  let tokenResult: {
+    ok: boolean
+    output?: TransloaditAssemblyLike
+    error?: unknown
+  }
+  try {
+    tokenResult = await waitpoint.waitForToken<TransloaditAssemblyLike>(token)
+  } catch (error) {
+    toMediaError(error, signal)
+  }
+
+  throwIfAborted(signal)
+
+  if (!tokenResult.ok || !tokenResult.output) {
+    const errorMessage =
+      tokenResult.error instanceof Error
+        ? tokenResult.error.message
+        : typeof asRecord(tokenResult.error)?.message === "string"
+          ? (asRecord(tokenResult.error)!.message as string)
+          : "Transloadit waitpoint timed out or failed."
+    throw new MediaError("upstream", errorMessage, {
+      retryable: true,
+      cause: tokenResult.error,
+    })
+  }
+
+  return tokenResult.output
+}
+
 export function createTransloaditAdapter(
   deps: TransloaditAdapterDeps
 ): MediaAdapter {
@@ -799,19 +894,13 @@ export function createTransloaditAdapter(
         directStoreTarget = { assetId, derivedKey, extension }
       }
 
-      let assembly: TransloaditAssemblyLike
-      try {
-        assembly = await getClient().createAssembly({
-          params: {
-            steps: steps as CreateAssemblyParams["steps"],
-          },
-          waitForCompletion: true,
-          expectedUploads: 0,
-          signal: request.abortSignal,
-        })
-      } catch (error) {
-        toMediaError(error, request.abortSignal)
-      }
+      const assembly = await executeAssembly({
+        client: getClient(),
+        steps,
+        notifyBaseUrl: deps.notifyBaseUrl,
+        waitpoint: deps.waitpoint,
+        signal: request.abortSignal,
+      })
 
       assertAssemblySucceeded(assembly, request.abortSignal)
 
@@ -860,4 +949,135 @@ export function verifyTransloaditSignature(
   if (provided.length !== expected.length) return false
 
   return timingSafeEqual(expected, provided)
+}
+
+const WAITPOINT_TOKEN_ID_REGEX = /^[a-zA-Z0-9_-]{8,128}$/
+
+async function extractTransloaditWebhookFields(
+  request: Request
+): Promise<{ transloaditPayload: string; signature: string } | null> {
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? ""
+  const headerSignature =
+    request.headers.get("x-transloadit-signature")?.trim() ?? ""
+
+  try {
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.formData()
+      const rawPayload = formData.get("transloadit")
+      const rawSig = formData.get("signature")
+      return {
+        transloaditPayload: typeof rawPayload === "string" ? rawPayload : "",
+        signature:
+          (typeof rawSig === "string" ? rawSig.trim() : "") || headerSignature,
+      }
+    }
+
+    const bodyText = await request.text()
+    const params = new URLSearchParams(bodyText)
+    return {
+      transloaditPayload: params.get("transloadit") ?? "",
+      signature: (params.get("signature")?.trim() ?? "") || headerSignature,
+    }
+  } catch {
+    return null
+  }
+}
+
+function isAlreadyCompletedWaitpointError(error: unknown): boolean {
+  const status = extractStatusCode(error)
+  if (status === 409) return true
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof asRecord(error)?.message === "string"
+        ? (asRecord(error)!.message as string)
+        : ""
+  return /already[\s_-]*(completed|resolved)/i.test(message)
+}
+
+export async function handleTransloaditWebhook(
+  request: Request,
+  deps: TransloaditWebhookDeps = {}
+): Promise<Response> {
+  const url = new URL(request.url)
+  const tokenId =
+    url.searchParams.get("tokenId") ?? url.searchParams.get("token") ?? ""
+  if (!WAITPOINT_TOKEN_ID_REGEX.test(tokenId)) {
+    return Response.json(
+      { error: "Invalid or missing waitpoint tokenId." },
+      { status: 400 }
+    )
+  }
+
+  const secret =
+    deps.webhookSecret ??
+    (config.transloadit.webhookSecret || config.transloadit.secret)
+  if (!secret) {
+    return Response.json(
+      { error: "Transloadit webhook secret is not configured." },
+      { status: 503 }
+    )
+  }
+
+  const fields = await extractTransloaditWebhookFields(request)
+  if (!fields) {
+    return Response.json({ error: "Invalid webhook payload." }, { status: 400 })
+  }
+
+  if (
+    !fields.signature ||
+    !verifyTransloaditSignature(
+      fields.transloaditPayload,
+      fields.signature,
+      secret
+    )
+  ) {
+    return Response.json(
+      { error: "Invalid webhook signature." },
+      { status: 401 }
+    )
+  }
+
+  if (!fields.transloaditPayload) {
+    return Response.json(
+      { error: "Missing transloadit payload." },
+      { status: 400 }
+    )
+  }
+
+  let parsedAssembly: TransloaditAssemblyLike
+  try {
+    const parsed: unknown = JSON.parse(fields.transloaditPayload)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return Response.json(
+        { error: "Invalid transloadit JSON payload." },
+        { status: 400 }
+      )
+    }
+    parsedAssembly = parsed as TransloaditAssemblyLike
+  } catch {
+    return Response.json(
+      { error: "Invalid transloadit JSON payload." },
+      { status: 400 }
+    )
+  }
+
+  const completeToken =
+    deps.completeToken ?? (await import("@trigger.dev/sdk")).wait.completeToken
+
+  try {
+    await completeToken(tokenId, parsedAssembly)
+    return Response.json({ ok: true, tokenId }, { status: 200 })
+  } catch (error) {
+    if (isAlreadyCompletedWaitpointError(error)) {
+      return Response.json(
+        { ok: true, tokenId, alreadyCompleted: true },
+        { status: 200 }
+      )
+    }
+    return Response.json(
+      { error: "Failed to complete waitpoint token." },
+      { status: 500 }
+    )
+  }
 }

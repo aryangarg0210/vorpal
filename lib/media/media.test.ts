@@ -12,6 +12,7 @@ import { MAX_UPLOAD_BYTES } from "@/lib/storage/validation"
 import { createSharpAdapter } from "./adapters/sharp"
 import {
   createTransloaditAdapter,
+  handleTransloaditWebhook,
   verifyTransloaditSignature,
   type TransloaditAssemblyLike,
   type TransloaditClientLike,
@@ -1586,6 +1587,116 @@ describe("createTransloaditAdapter", () => {
 
     expect(calls).toHaveLength(0)
   })
+
+  it("uses waitpoint createToken + waitForToken with notify_url and waitForCompletion: false when configured", async () => {
+    const { storage } = createInMemoryStorage()
+    const completedAssembly: TransloaditAssemblyLike = {
+      assembly_id: "asm_async_1",
+      ok: "ASSEMBLY_COMPLETED",
+      results: {
+        thumbnailed: [
+          {
+            name: "thumb.png",
+            mime: "image/png",
+            size: 512,
+            meta: { width: 1280, height: 720, billed_charge_usd: 0.002 },
+          },
+        ],
+        stored: [
+          {
+            name: "0194b1a0-0000-7000-8000-000000000901.png",
+            mime: "image/png",
+            size: 512,
+          },
+        ],
+      },
+    }
+
+    const { client, calls } = makeFakeTransloaditClient(async () => ({
+      assembly_id: "asm_async_1",
+      ok: "ASSEMBLY_EXECUTING",
+    }))
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        workflowId: input.workflowId ?? null,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "r2",
+      })
+    )
+    const createToken = vi.fn(async () => ({ id: "waitpoint_abc12345" }))
+    const waitForTokenCalls: Array<{ id: string }> = []
+    const waitForToken = async <T>(token: { id: string }) => {
+      waitForTokenCalls.push(token)
+      return {
+        ok: true,
+        output: completedAssembly as T,
+      }
+    }
+
+    const adapter = createTransloaditAdapter({
+      client,
+      storage,
+      insertDerivedAsset,
+      exportCredentials: "r2_creds",
+      generateId: () => "0194b1a0-0000-7000-8000-000000000901",
+      notifyBaseUrl: "https://app.example.com/",
+      waitpoint: {
+        createToken,
+        waitForToken,
+      },
+    })
+
+    const result = await adapter.process(
+      makeMediaRequest({
+        asset: {
+          id: "vid_async",
+          url: "https://r2.example.test/clip.mp4",
+          mimeType: "video/mp4",
+          bytes: 4096,
+        },
+        operation: { kind: "video.thumbnail", offsetSec: 1 },
+      })
+    )
+
+    expect(createToken).toHaveBeenCalledTimes(1)
+    expect(calls[0]!.waitForCompletion).toBe(false)
+    expect(calls[0]!.params?.notify_url).toBe(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_abc12345"
+    )
+    expect(waitForTokenCalls).toEqual([{ id: "waitpoint_abc12345" }])
+    expect(result.costUsdMicros).toBe(2000)
+    expect(result.asset?.id).toBe("0194b1a0-0000-7000-8000-000000000901")
+
+    const timeoutAdapter = createTransloaditAdapter({
+      client,
+      storage,
+      notifyBaseUrl: "https://app.example.com",
+      waitpoint: {
+        createToken: async () => ({ id: "waitpoint_timeout1" }),
+        waitForToken: async () => ({
+          ok: false,
+          error: new Error("Waitpoint timed out"),
+        }),
+      },
+    })
+
+    await expect(
+      timeoutAdapter.process(
+        makeMediaRequest({ operation: { kind: "video.thumbnail" } })
+      )
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "upstream",
+      retryable: true,
+    })
+  })
 })
 
 describe("verifyTransloaditSignature", () => {
@@ -1605,6 +1716,227 @@ describe("verifyTransloaditSignature", () => {
     expect(verifyTransloaditSignature(body, `sha256:${hex.slice(0, 62)}`, secret)).toBe(false)
     expect(verifyTransloaditSignature(body, `sha256:${"0".repeat(64)}`, secret)).toBe(false)
     expect(verifyTransloaditSignature(`${body} `, `sha256:${hex}`, secret)).toBe(false)
+  })
+})
+
+describe("handleTransloaditWebhook", () => {
+  it("returns 401 and never calls completeToken when signature is missing or invalid", async () => {
+    const secret = "webhook-hmac-secret"
+    const payloadString = JSON.stringify({
+      assembly_id: "asm_123",
+      ok: "ASSEMBLY_COMPLETED",
+    })
+    const completeToken = vi.fn(async () => ({ success: true }))
+
+    const missingSigRequest = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_12345678",
+      {
+        method: "POST",
+        body: new URLSearchParams({ transloadit: payloadString }),
+      }
+    )
+    const missingSigRes = await handleTransloaditWebhook(missingSigRequest, {
+      webhookSecret: secret,
+      completeToken,
+    })
+    expect(missingSigRes.status).toBe(401)
+    expect(completeToken).not.toHaveBeenCalled()
+
+    const wrongSig = createHmac("sha256", "wrong-secret")
+      .update(payloadString, "utf8")
+      .digest("hex")
+    const invalidSigRequest = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_12345678",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          transloadit: payloadString,
+          signature: `sha256:${wrongSig}`,
+        }),
+      }
+    )
+    const invalidSigRes = await handleTransloaditWebhook(invalidSigRequest, {
+      webhookSecret: secret,
+      completeToken,
+    })
+    expect(invalidSigRes.status).toBe(401)
+    expect(completeToken).not.toHaveBeenCalled()
+  })
+
+  it("validates tokenId, webhook secret availability, and transloadit JSON before calling completeToken", async () => {
+    const secret = "webhook-hmac-secret"
+    const completeToken = vi.fn(async () => ({ success: true }))
+
+    const badTokenReq = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=bad!",
+      {
+        method: "POST",
+        body: new URLSearchParams({ transloadit: "{}", signature: "abc" }),
+      }
+    )
+    expect(
+      (
+        await handleTransloaditWebhook(badTokenReq, {
+          webhookSecret: secret,
+          completeToken,
+        })
+      ).status
+    ).toBe(400)
+
+    const noSecretReq = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_12345678",
+      {
+        method: "POST",
+        body: new URLSearchParams({ transloadit: "{}", signature: "abc" }),
+      }
+    )
+    expect(
+      (
+        await handleTransloaditWebhook(noSecretReq, {
+          webhookSecret: "",
+          completeToken,
+        })
+      ).status
+    ).toBe(503)
+
+    const badJsonBody = "not-valid-json"
+    const badJsonSig = createHmac("sha256", secret)
+      .update(badJsonBody, "utf8")
+      .digest("hex")
+    const badJsonReq = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_12345678",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          transloadit: badJsonBody,
+          signature: `sha256:${badJsonSig}`,
+        }),
+      }
+    )
+    expect(
+      (
+        await handleTransloaditWebhook(badJsonReq, {
+          webhookSecret: secret,
+          completeToken,
+        })
+      ).status
+    ).toBe(400)
+    expect(completeToken).not.toHaveBeenCalled()
+  })
+
+  it("completes the waitpoint token once and returns 200 for valid form-urlencoded and multipart payloads", async () => {
+    const secret = "webhook-hmac-secret"
+    const assemblyPayload: TransloaditAssemblyLike = {
+      assembly_id: "asm_456",
+      ok: "ASSEMBLY_COMPLETED",
+      results: {
+        thumbnailed: [
+          {
+            name: "thumb.png",
+            mime: "image/png",
+            size: 1024,
+          },
+        ],
+      },
+    }
+    const payloadString = JSON.stringify(assemblyPayload)
+    const hexSig = createHmac("sha256", secret)
+      .update(payloadString, "utf8")
+      .digest("hex")
+
+    const completeToken = vi.fn(async () => ({ success: true }))
+
+    const urlEncodedReq = new Request(
+      "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_valid_123",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          transloadit: payloadString,
+          signature: `sha256:${hexSig}`,
+        }),
+      }
+    )
+    const urlEncodedRes = await handleTransloaditWebhook(urlEncodedReq, {
+      webhookSecret: secret,
+      completeToken,
+    })
+    expect(urlEncodedRes.status).toBe(200)
+    expect(completeToken).toHaveBeenCalledTimes(1)
+    expect(completeToken).toHaveBeenCalledWith(
+      "waitpoint_valid_123",
+      assemblyPayload
+    )
+
+    const originalEnv = { ...process.env }
+    try {
+      process.env.TRANSLOADIT_SECRET = secret
+      delete process.env.TRANSLOADIT_WEBHOOK_SECRET
+
+      const formData = new FormData()
+      formData.set("transloadit", payloadString)
+      const multipartReq = new Request(
+        "https://app.example.com/api/webhooks/transloadit?token=waitpoint_multipart_1",
+        {
+          method: "POST",
+          headers: {
+            "x-transloadit-signature": hexSig,
+          },
+          body: formData,
+        }
+      )
+
+      const multipartRes = await handleTransloaditWebhook(multipartReq, {
+        completeToken,
+      })
+      expect(multipartRes.status).toBe(200)
+      expect(completeToken).toHaveBeenCalledTimes(2)
+      expect(completeToken).toHaveBeenNthCalledWith(
+        2,
+        "waitpoint_multipart_1",
+        assemblyPayload
+      )
+    } finally {
+      process.env = originalEnv
+    }
+  })
+
+  it("treats already-completed waitpoint callbacks as idempotent 200 and returns 500 on unexpected errors", async () => {
+    const secret = "webhook-hmac-secret"
+    const payloadString = JSON.stringify({
+      assembly_id: "asm_dup",
+      ok: "ASSEMBLY_COMPLETED",
+    })
+    const hexSig = createHmac("sha256", secret)
+      .update(payloadString, "utf8")
+      .digest("hex")
+
+    const dupRequest = () =>
+      new Request(
+        "https://app.example.com/api/webhooks/transloadit?tokenId=waitpoint_dup_1234",
+        {
+          method: "POST",
+          body: new URLSearchParams({
+            transloadit: payloadString,
+            signature: hexSig,
+          }),
+        }
+      )
+
+    const alreadyDoneRes = await handleTransloaditWebhook(dupRequest(), {
+      webhookSecret: secret,
+      completeToken: async () => {
+        throw new Error("Waitpoint token already completed")
+      },
+    })
+    expect(alreadyDoneRes.status).toBe(200)
+
+    const unexpectedErrRes = await handleTransloaditWebhook(dupRequest(), {
+      webhookSecret: secret,
+      completeToken: async () => {
+        throw new Error("Trigger API unreachable")
+      },
+    })
+    expect(unexpectedErrRes.status).toBe(500)
   })
 })
 
