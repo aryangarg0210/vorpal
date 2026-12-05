@@ -11,8 +11,10 @@ import {
 } from "@/components/ui/tooltip"
 import type {
   ControlDescriptor,
+  PortArity,
   PortId,
   PortTypeId,
+  PortValidation,
   PortValue,
 } from "../registries"
 import { Textarea } from "@/components/ui/textarea"
@@ -45,6 +47,8 @@ type PortRowProps = {
   portId: PortId
   label: string
   types: readonly PortTypeId[]
+  arity?: PortArity
+  validation?: PortValidation
   /** Shown behind the ⓘ. No description, no icon. */
   description?: string
   direction: "input" | "output"
@@ -82,6 +86,8 @@ function PortRowImpl({
   portId,
   label,
   types,
+  arity,
+  validation,
   description,
   direction,
   control,
@@ -214,6 +220,8 @@ function PortRowImpl({
               id={controlId}
               control={control}
               types={types}
+              arity={arity}
+              validation={validation}
               value={draft}
               disabled={readOnly}
               onChange={change}

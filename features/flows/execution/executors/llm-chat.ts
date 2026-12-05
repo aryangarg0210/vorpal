@@ -26,7 +26,7 @@ import {
 } from "ai"
 
 import { LLM_CHAT_NODE_TYPE } from "../../nodes/definitions/llm-chat"
-import type { AssetRef, PortValue } from "../../nodes/registries"
+import { isAssetRef, type AssetRef, type PortValue } from "../../nodes/registries"
 import {
   PermanentExecutorError,
   registerExecutor,
@@ -56,15 +56,6 @@ function asText(value: PortValue | undefined): string | undefined {
 
 function asNumber(value: PortValue | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
-}
-
-function isAssetRef(value: unknown): value is AssetRef {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AssetRef).url === "string" &&
-    typeof (value as AssetRef).mimeType === "string"
-  )
 }
 
 /**

@@ -41,4 +41,24 @@ export const config = {
       return env("TRIGGER_SECRET_KEY")
     },
   },
+  r2: {
+    get accountId() {
+      return env("R2_ACCOUNT_ID")
+    },
+    get accessKeyId() {
+      return env("R2_ACCESS_KEY_ID")
+    },
+    get secretAccessKey() {
+      return env("R2_SECRET_ACCESS_KEY")
+    },
+    get bucket() {
+      return env("R2_BUCKET")
+    },
+    get endpoint() {
+      const explicit = env("R2_S3_ENDPOINT")
+      if (explicit) return explicit
+      const accountId = env("R2_ACCOUNT_ID")
+      return accountId ? `https://${accountId}.r2.cloudflarestorage.com` : ""
+    },
+  },
 } as const

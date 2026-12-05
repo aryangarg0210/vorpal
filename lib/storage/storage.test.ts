@@ -1,0 +1,380 @@
+import { describe, expect, it, vi, beforeEach } from "vitest"
+
+vi.mock("./asset-repository", () => ({
+  getOrgUsedBytes: vi.fn(),
+  findReadyAssetBySha256: vi.fn(),
+  insertPendingAsset: vi.fn(),
+  findAssetForOrg: vi.fn(),
+  findReadyAssetsByIds: vi.fn(),
+  markAssetReady: vi.fn(),
+  markAssetDeleted: vi.fn(),
+  listReadyOrgAssets: vi.fn(),
+}))
+
+vi.mock("@/features/flows/lib/repository", () => ({
+  isWorkflowOwnedByOrg: vi.fn(),
+}))
+
+import { isWorkflowOwnedByOrg } from "@/features/flows/lib/repository"
+import * as repo from "./asset-repository"
+import {
+  AssetError,
+  assertOrgAssetsReady,
+  completeAssetUpload,
+  hydrateAssetRefsInRecord,
+  presignAssetUpload,
+} from "./asset-service"
+import {
+  buildDerivedKey,
+  buildThumbnailKey,
+  buildUploadKey,
+  sanitizeFilename,
+} from "./keys"
+import type { ObjectStoragePort } from "./port"
+import { S3CompatibleStorageAdapter } from "./s3-adapter"
+import {
+  assetContentPath,
+  extensionForMimeType,
+  isAcceptedMimeType,
+  isSha256Hex,
+  isUuid,
+  MAX_UPLOAD_BYTES,
+  normalizeMimeType,
+  parseAssetContentPath,
+} from "./validation"
+
+const ORG_ID = "org_123"
+const USER_ID = "user_456"
+const ASSET_UUID = "0194b1a0-0000-7000-8000-000000000001"
+const WORKFLOW_UUID = "0194b1a0-0000-7000-8000-000000000002"
+const SHA256_A = "a".repeat(64)
+
+function createMockStorage(): ObjectStoragePort {
+  return {
+    createPresignedUpload: vi.fn(async (input) => ({
+      url: `https://r2.example.test/${input.key}?sig=put`,
+      headers: { "Content-Type": input.contentType },
+      expiresInSec: input.expiresInSec,
+    })),
+    createPresignedReadUrl: vi.fn(
+      async (input) => `https://r2.example.test/${input.key}?sig=get`
+    ),
+    putStream: vi.fn(async () => ({ etag: '"etag"' })),
+    headObject: vi.fn(async () => ({ bytes: 2048, contentType: "image/png" })),
+    deleteObjects: vi.fn(async () => {}),
+  }
+}
+
+describe("storage keys", () => {
+  it("sanitizes path traversal and long filenames while keeping extension", () => {
+    expect(sanitizeFilename("../../etc/passwd")).toBe("passwd")
+    expect(sanitizeFilename("...hidden.png")).toBe("hidden.png")
+    const longName = `${"a".repeat(150)}.png`
+    const cleaned = sanitizeFilename(longName)
+    expect(cleaned.length).toBeLessThanOrEqual(120)
+    expect(cleaned.endsWith(".png")).toBe(true)
+  })
+
+  it("builds deterministic tenant-scoped keys", () => {
+    const date = new Date(Date.UTC(2026, 11, 5))
+    expect(
+      buildUploadKey({
+        orgId: "org/1",
+        assetId: ASSET_UUID,
+        filename: "hero image.png",
+        now: date,
+      })
+    ).toBe(`orgs/org_1/uploads/2026-12/${ASSET_UUID}/hero_image.png`)
+
+    expect(
+      buildDerivedKey({
+        orgId: "org_1",
+        workflowId: "wf_1",
+        runId: "run_1",
+        nodeRunId: "nr_1",
+        assetId: ASSET_UUID,
+        extension: ".webp",
+      })
+    ).toBe(`orgs/org_1/derived/wf_1/run_1/nr_1/${ASSET_UUID}.webp`)
+
+    expect(
+      buildThumbnailKey({
+        orgId: "org_1",
+        workflowId: "wf_1",
+        assetId: ASSET_UUID,
+        extension: "png",
+      })
+    ).toBe(`orgs/org_1/thumbnails/wf_1/${ASSET_UUID}.png`)
+  })
+})
+
+describe("storage validation", () => {
+  it("normalizes and blocks active web MIME types", () => {
+    expect(normalizeMimeType("IMAGE/PNG; charset=utf-8")).toBe("image/png")
+    expect(normalizeMimeType("image/svg+xml")).toBeNull()
+    expect(normalizeMimeType("text/html")).toBeNull()
+    expect(normalizeMimeType("not-a-mime")).toBeNull()
+  })
+
+  it("validates MIME prefixes, UUIDs, SHA-256, and content paths", () => {
+    expect(isAcceptedMimeType("image/webp", ["image/"])).toBe(true)
+    expect(isAcceptedMimeType("video/mp4", ["image/"])).toBe(false)
+    expect(isUuid(ASSET_UUID)).toBe(true)
+    expect(isUuid("not-a-uuid")).toBe(false)
+    expect(isSha256Hex(SHA256_A)).toBe(true)
+    expect(isSha256Hex("xyz")).toBe(false)
+    expect(extensionForMimeType("image/jpeg")).toBe("jpg")
+
+    const path = assetContentPath(ASSET_UUID)
+    expect(parseAssetContentPath(path)).toBe(ASSET_UUID)
+    expect(parseAssetContentPath("/api/assets/bad/content")).toBeNull()
+  })
+})
+
+describe("S3CompatibleStorageAdapter", () => {
+  it("generates R2 presigned PUT and GET URLs without auto-checksum params", async () => {
+    const adapter = new S3CompatibleStorageAdapter({
+      endpoint: "https://acct123.r2.cloudflarestorage.com",
+      bucket: "vorpal-assets",
+      accessKeyId: "test-access-key",
+      secretAccessKey: "test-secret-key",
+    })
+
+    const put = await adapter.createPresignedUpload({
+      key: "orgs/org_1/uploads/2026-12/a/photo.png",
+      contentType: "image/png",
+      contentLength: 1024,
+      expiresInSec: 900,
+    })
+
+    const putUrl = new URL(put.url)
+    expect(putUrl.hostname).toBe("vorpal-assets.acct123.r2.cloudflarestorage.com")
+    expect(putUrl.searchParams.get("X-Amz-SignedHeaders")).toContain("content-type")
+    expect(putUrl.searchParams.has("x-amz-checksum-crc32")).toBe(false)
+    expect(put.headers).toEqual({ "Content-Type": "image/png" })
+
+    const getUrl = new URL(
+      await adapter.createPresignedReadUrl({
+        key: "orgs/org_1/uploads/2026-12/a/photo.png",
+        expiresInSec: 3600,
+      })
+    )
+    expect(getUrl.searchParams.get("X-Amz-Signature")).toBeTruthy()
+  })
+})
+
+describe("asset-service", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(repo.getOrgUsedBytes).mockResolvedValue(0)
+    vi.mocked(repo.findReadyAssetBySha256).mockResolvedValue(null)
+    vi.mocked(repo.insertPendingAsset).mockImplementation(async (input) => ({
+      id: input.id,
+      orgId: input.orgId,
+      userId: input.userId ?? null,
+      workflowId: input.workflowId ?? null,
+      bucketKey: input.bucketKey,
+      filename: input.filename,
+      sha256: input.sha256 ?? null,
+      mimeType: input.mimeType,
+      bytes: input.bytes,
+      width: null,
+      height: null,
+      durationMs: null,
+      thumbnailAssetId: null,
+      source: input.source,
+      status: "pending",
+      provider: "r2",
+      expiresAt: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    }))
+  })
+
+  it("deduplicates uploads with matching SHA-256 within the same org", async () => {
+    vi.mocked(repo.findReadyAssetBySha256).mockResolvedValue({
+      id: ASSET_UUID,
+      orgId: ORG_ID,
+      userId: USER_ID,
+      workflowId: null,
+      bucketKey: "orgs/org_123/uploads/2026-12/existing/photo.png",
+      filename: "photo.png",
+      sha256: SHA256_A,
+      mimeType: "image/png",
+      bytes: 2048,
+      width: 100,
+      height: 100,
+      durationMs: null,
+      thumbnailAssetId: null,
+      source: "upload",
+      status: "ready",
+      provider: "r2",
+      expiresAt: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    })
+
+    const storage = createMockStorage()
+    const result = await presignAssetUpload(
+      {
+        orgId: ORG_ID,
+        userId: USER_ID,
+        filename: "photo.png",
+        mimeType: "image/png",
+        bytes: 2048,
+        sha256: SHA256_A,
+      },
+      storage
+    )
+
+    expect(result.deduplicated).toBe(true)
+    expect(storage.createPresignedUpload).not.toHaveBeenCalled()
+  })
+
+  it("creates a pending asset with a valid UUIDv7 and returns a presigned upload", async () => {
+    const storage = createMockStorage()
+    const result = await presignAssetUpload(
+      {
+        orgId: ORG_ID,
+        userId: USER_ID,
+        filename: "photo.png",
+        mimeType: "image/png",
+        bytes: 2048,
+      },
+      storage
+    )
+
+    expect(result.deduplicated).toBe(false)
+    if (!result.deduplicated) {
+      expect(isUuid(result.assetId)).toBe(true)
+      expect(result.assetId[14]).toBe("7")
+      expect(result.headers).toEqual({ "Content-Type": "image/png" })
+    }
+    expect(repo.insertPendingAsset).toHaveBeenCalledOnce()
+    expect(storage.createPresignedUpload).toHaveBeenCalledOnce()
+  })
+
+  it("rejects unowned workflowId and oversized uploads", async () => {
+    const storage = createMockStorage()
+    vi.mocked(isWorkflowOwnedByOrg).mockResolvedValue(false)
+
+    await expect(
+      presignAssetUpload(
+        {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          filename: "thumb.png",
+          mimeType: "image/png",
+          bytes: 1024,
+          source: "thumbnail",
+          workflowId: WORKFLOW_UUID,
+        },
+        storage
+      )
+    ).rejects.toMatchObject({ code: "not_found" })
+
+    await expect(
+      presignAssetUpload(
+        {
+          orgId: ORG_ID,
+          userId: USER_ID,
+          filename: "huge.mp4",
+          mimeType: "video/mp4",
+          bytes: MAX_UPLOAD_BYTES + 1,
+        },
+        storage
+      )
+    ).rejects.toMatchObject({ code: "validation" })
+  })
+
+  it("verifies object size via headObject on complete and cleans up invalid uploads", async () => {
+    const storage = createMockStorage()
+    vi.mocked(storage.headObject).mockResolvedValue({
+      bytes: MAX_UPLOAD_BYTES + 10,
+      contentType: "video/mp4",
+    })
+    vi.mocked(repo.findAssetForOrg).mockResolvedValue({
+      id: ASSET_UUID,
+      orgId: ORG_ID,
+      userId: USER_ID,
+      workflowId: null,
+      bucketKey: "orgs/org_123/uploads/2026-12/id/video.mp4",
+      filename: "video.mp4",
+      sha256: null,
+      mimeType: "video/mp4",
+      bytes: 1000,
+      width: null,
+      height: null,
+      durationMs: null,
+      thumbnailAssetId: null,
+      source: "upload",
+      status: "pending",
+      provider: "r2",
+      expiresAt: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    })
+
+    await expect(
+      completeAssetUpload({ orgId: ORG_ID, assetId: ASSET_UUID }, storage)
+    ).rejects.toBeInstanceOf(AssetError)
+
+    expect(storage.deleteObjects).toHaveBeenCalledWith([
+      "orgs/org_123/uploads/2026-12/id/video.mp4",
+    ])
+    expect(repo.markAssetDeleted).toHaveBeenCalledWith(ASSET_UUID, ORG_ID)
+  })
+
+  it("hydrates org-owned AssetRefs with fresh signed URLs and blocks cross-tenant IDs", async () => {
+    const storage = createMockStorage()
+    vi.mocked(repo.findReadyAssetsByIds).mockResolvedValue([
+      {
+        id: ASSET_UUID,
+        orgId: ORG_ID,
+        userId: USER_ID,
+        workflowId: null,
+        bucketKey: "orgs/org_123/uploads/2026-12/id/photo.png",
+        filename: "photo.png",
+        sha256: null,
+        mimeType: "image/png",
+        bytes: 2048,
+        width: 800,
+        height: 600,
+        durationMs: null,
+        thumbnailAssetId: null,
+        source: "upload",
+        status: "ready",
+        provider: "r2",
+        expiresAt: null,
+        createdAt: new Date(),
+        deletedAt: null,
+      },
+    ])
+
+    const hydrated = await hydrateAssetRefsInRecord(
+      ORG_ID,
+      {
+        images: [
+          {
+            id: ASSET_UUID,
+            url: assetContentPath(ASSET_UUID),
+            mimeType: "image/png",
+          },
+        ],
+      },
+      storage
+    )
+
+    const images = hydrated.images as Array<{ url: string }>
+    expect(images[0]?.url).toBe(
+      "https://r2.example.test/orgs/org_123/uploads/2026-12/id/photo.png?sig=get"
+    )
+
+    vi.mocked(repo.findReadyAssetsByIds).mockResolvedValue([])
+    await expect(
+      assertOrgAssetsReady(ORG_ID, {
+        images: [{ id: ASSET_UUID, url: "https://evil.test/x", mimeType: "image/png" }],
+      })
+    ).rejects.toMatchObject({ code: "forbidden" })
+  })
+})

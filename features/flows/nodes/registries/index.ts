@@ -54,6 +54,7 @@ export {
 export {
   colorOf,
   input,
+  isAssetRef,
   isInputPort,
   isOutputPort,
   output,

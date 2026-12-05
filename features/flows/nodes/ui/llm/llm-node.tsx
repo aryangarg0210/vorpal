@@ -378,6 +378,8 @@ function InputRowImpl({ port, upstream, runValues, onCommit }: InputRowProps) {
       portId={port.id}
       label={port.required ? `${port.label}*` : port.label}
       types={port.types}
+      arity={port.arity}
+      validation={port.validation}
       description={port.tooltip ?? port.description}
       direction="input"
       control={control}

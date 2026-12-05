@@ -1,3 +1,6 @@
+import { findAssetForOrg } from "@/lib/storage/asset-repository"
+import { parseAssetContentPath } from "@/lib/storage/validation"
+
 import { decodeWorkflowCursor, encodeWorkflowCursor } from "./cursor"
 import { WorkflowError } from "./errors"
 import * as repository from "./repository"
@@ -195,16 +198,30 @@ export async function setWorkflowThumbnail(
   orgId: string,
   thumbnailUrl: string | null
 ): Promise<WorkflowSummary> {
-  if (thumbnailUrl !== null && !isHttpsUrl(thumbnailUrl)) {
-    throw new WorkflowError(
-      "validation",
-      "Enter a valid image URL starting with https://."
-    )
+  const validOrgId = assertOrgId(orgId)
+
+  if (thumbnailUrl !== null) {
+    const assetId = parseAssetContentPath(thumbnailUrl)
+    if (assetId) {
+      const asset = await findAssetForOrg(assetId, validOrgId)
+      if (
+        !asset ||
+        asset.status !== "ready" ||
+        !asset.mimeType.startsWith("image/")
+      ) {
+        throw new WorkflowError("validation", "That image asset is unavailable.")
+      }
+    } else if (!isHttpsUrl(thumbnailUrl)) {
+      throw new WorkflowError(
+        "validation",
+        "Enter a valid image URL starting with https://."
+      )
+    }
   }
 
   const row = await repository.updateWorkflowThumbnail(
     assertWorkflowId(workflowId),
-    assertOrgId(orgId),
+    validOrgId,
     thumbnailUrl
   )
   if (!row) throw notFound()

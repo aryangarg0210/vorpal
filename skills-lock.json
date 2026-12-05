@@ -1,149 +1,226 @@
 {
-  "version": 1,
   "skills": {
     "ai-sdk": {
-      "source": "vercel/ai",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/use-ai-sdk/SKILL.md",
-      "computedHash": "0883204d11b055e968dee697c5858e68064c27dfd4deb6310212895daa65c5ad"
+      "source": "vercel/ai",
+      "sourceType": "github"
+    },
+    "aws-sdk-js-v3-usage": {
+      "commit": "47fdb97647ceb24ee8fa4d98ad93f6fdd7e8b723",
+      "computedHash": "e2b3f28beb2eddb37af59774d5ab696197879204ef9a3d6260081d401c3a6ba4",
+      "skillPath": "skills/core-skills/aws-sdk-js-v3-usage/SKILL.md",
+      "source": "aws/agent-toolkit-for-aws",
+      "sourceType": "github"
     },
     "clerk": {
-      "source": "clerk/skills",
-      "sourceType": "github",
+      "computedHash": "392bdd51fd439b2094eedb7250a045fb3e0d2acf3e8eebdd8f364e5ad27a3077",
       "skillPath": "skills/core/clerk/SKILL.md",
-      "computedHash": "5e8e1e9944563cb98b468af435f3a3efacf4469a9e02f9768f8112b152df05b7"
+      "source": "clerk/skills",
+      "sourceType": "github"
     },
     "clerk-cli": {
-      "source": "clerk/skills",
-      "sourceType": "github",
+      "computedHash": "608744ca13098c489cb03d7b9ed3a59b9588fd5df0829ef22af7cab27b2345d0",
       "skillPath": "skills/core/clerk-cli/SKILL.md",
-      "computedHash": "5a29712cce41e427fce609e0717a7d1868baf276014711f58a3f8e0fddde9006"
+      "source": "clerk/skills",
+      "sourceType": "github"
     },
     "clerk-custom-ui": {
-      "source": "clerk/skills",
-      "sourceType": "github",
+      "computedHash": "d435d4fa3d000758d9f66ce71fc6fb85d3954111e632e402154c9a61d9b09510",
       "skillPath": "skills/core/clerk-custom-ui/SKILL.md",
-      "computedHash": "a18ba3e8bbbbefeb72614e375dc14698f3a1b0e7c1e864c86e2b08c9de3db6c2"
+      "source": "clerk/skills",
+      "sourceType": "github"
     },
     "clerk-nextjs-patterns": {
-      "source": "clerk/skills",
-      "sourceType": "github",
+      "computedHash": "621f899fd34c16e18550a2799f2d32ced6aafe8e477e797116a3fd24518378f0",
       "skillPath": "skills/frameworks/clerk-nextjs-patterns/SKILL.md",
-      "computedHash": "6c5b897dcef62550436b24b3cc9087658dd97c9ca88272ab48a5c094276d72fb"
+      "source": "clerk/skills",
+      "sourceType": "github"
     },
     "clerk-setup": {
-      "source": "clerk/skills",
-      "sourceType": "github",
+      "computedHash": "6b2717f6e5b128b35f91d6f9e8fa18c17f67242cd5141859e0e140f3474416b1",
       "skillPath": "skills/core/clerk-setup/SKILL.md",
-      "computedHash": "34178ca6598dbb794a127990cb16eb60f37f290822893951e50759d15f38c5e1"
+      "source": "clerk/skills",
+      "sourceType": "github"
     },
     "dagre-react-flow": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "9f6fd022f00b2b22467989dab00dcd00bf20b7567f9e1dce5e2f3eca4ec5b7d5",
       "skillPath": "plugins/beagle-react/skills/dagre-react-flow/SKILL.md",
-      "computedHash": "b72bf7bf0e02b3573b464bc038bfac35d16fd5aa6af561cc6b8ab0a62fa39cda"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
+    },
+    "docs-transloadit-robots": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "73700ff7500e638437264065f1f75982e17103a197d2dbf9fbaabdf488096708",
+      "skillPath": "skills/docs-transloadit-robots/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "integrate-uppy-transloadit-s3-uploading-to-nextjs": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "2801e8b705d69ed209b1f4701a4f44547dc6ad22aab67256dde4e2069583da2c",
+      "skillPath": "skills/integrate-uppy-transloadit-s3-uploading-to-nextjs/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
     },
     "liveblocks-best-practices": {
-      "source": "liveblocks/skills",
-      "sourceType": "github",
+      "computedHash": "30e1ab5b88fa6fb183203ed7580b3f74057c480f66514416e7e2d9c62947feba",
       "skillPath": "skills/liveblocks-best-practices/SKILL.md",
-      "computedHash": "2b3daf7dda490867910431e73bc782b167159be668ac658977cc1fe5464d1d96"
+      "source": "liveblocks/skills",
+      "sourceType": "github"
     },
     "neon": {
-      "source": "neondatabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "16191aeb96cf08906e91e710c7cd8301d4910741d69e4b6fc33d3fd81d1f6cec",
       "skillPath": "skills/neon/SKILL.md",
-      "computedHash": "3e94f961d9910d23fd0b0f636004418742242aae073389f0739d42ed93a3d2fb"
+      "source": "neondatabase/agent-skills",
+      "sourceType": "github"
     },
     "neon-drizzle": {
-      "source": "neondatabase/ai-rules",
-      "sourceType": "github",
+      "computedHash": "de8b157bf296904d6ad5ce956a208b8d22ad37f03f178ee1e37973a545b9d5a8",
       "skillPath": "neon-plugin/skills/neon-drizzle/SKILL.md",
-      "computedHash": "3dc145538f2ffe9b69adc6c6b4f5afa4f1dd2e5910cb2b4d812b05969f8b2fb6"
+      "source": "neondatabase/ai-rules",
+      "sourceType": "github"
     },
     "neon-postgres": {
-      "source": "neondatabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "ab00f882fb42225f6d6ad032804a2b0ac1df6e45e0304c85799ff5c8d749764f",
       "skillPath": "skills/neon-postgres/SKILL.md",
-      "computedHash": "9386efb7f97bd96f01d0c84f467e8e6e41be54f73cc1ece9c92f4f1dbd76f10f"
+      "source": "neondatabase/agent-skills",
+      "sourceType": "github"
     },
     "react-flow": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "2ca402b32ceefc27515927b4891fb732080f1fd595e3dc6d988f40d4a2a071c1",
       "skillPath": "plugins/beagle-react/skills/react-flow/SKILL.md",
-      "computedHash": "24daea215037828ec60608bf5952cd24ed55ff5512d65fc1d636bd0c0b188c5a"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
     },
     "react-flow-advanced": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "0ccf6ea28089039b0be454315fc1f62d8bdff501a82990d380356829775ad2bb",
       "skillPath": "plugins/beagle-react/skills/react-flow-advanced/SKILL.md",
-      "computedHash": "a81a69fd93b7f91bac1b0c92b344051077928cba152fad8260dc01ea6d3a600e"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
     },
     "react-flow-architecture": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "5bddb6c7971e888d544242e0f8b24ce669bd5f78be04ba7707518514c46141b6",
       "skillPath": "plugins/beagle-react/skills/react-flow-architecture/SKILL.md",
-      "computedHash": "1f3f095e41847ba75f6d9cf1ee1f50e0383b6b1346551eb4149959b9716af6a8"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
     },
     "react-flow-code-review": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "2dddba9f288db76c024aec5835b497a90d4bbfb49a95b39d6fb4e6b3074af7ef",
       "skillPath": "plugins/beagle-react/skills/react-flow-code-review/SKILL.md",
-      "computedHash": "cc8ebd5147f6f8ccc7cef50af8a5cc01dcb0f5375bb9f8cb76b483e5885ac724"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
     },
     "react-flow-implementation": {
-      "source": "existential-birds/beagle",
-      "sourceType": "github",
+      "computedHash": "0a4078b1e71beb6274d7ce9e8d8b7e080775a7e70a7b47911dc299c240b62934",
       "skillPath": "plugins/beagle-react/skills/react-flow-implementation/SKILL.md",
-      "computedHash": "1066638aecc213a865695f63bd5abdd988468e87dec9d066465954d91a5e7664"
+      "source": "existential-birds/beagle",
+      "sourceType": "github"
     },
     "reactflow-custom-nodes": {
-      "source": "thebushidocollective/han",
-      "sourceType": "github",
+      "computedHash": "f95ee476cf239c31eecc3b5dd52e77e203e14041686b5722d766ad4d2e2cc21c",
       "skillPath": "plugins/frameworks/reactflow/skills/reactflow-custom-nodes/SKILL.md",
-      "computedHash": "55b66c857c972b70fc168b3fa2f0a805745832746b1fe32ca4e9c75424683b82"
+      "source": "thebushidocollective/han",
+      "sourceType": "github"
+    },
+    "transform-describe-image-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "d6c5701e13cf590a2f28f575e646e94d8cf7eae0774e252dd1b343b3c9d3e95a",
+      "skillPath": "skills/transform-describe-image-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-encode-video-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "6f291eb0477baf8b08767da3b81c78cf4446ee9fd9fe6ac307a2151c26da6038",
+      "skillPath": "skills/transform-encode-video-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-make-video-covers-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "8b1eeb6912720738307d15869b89e335f8ba394b17ef7bc02bb013dbcdcbf27f",
+      "skillPath": "skills/transform-make-video-covers-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-prepare-image-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "78b52fa9d1029625c1b125a5bcc59cbb6b28371474cc71e5eaeda50ae5fc8294",
+      "skillPath": "skills/transform-prepare-image-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-remove-background-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "a298de81671214505704ae433901a49eb6e69bbee8ec8e557ffcb2e1f7b6d2cc",
+      "skillPath": "skills/transform-remove-background-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-transcribe-audio-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "6ce69606df4fdb70c99c58414071644d25bc4c1ecc726eec3c239b226d4da168",
+      "skillPath": "skills/transform-transcribe-audio-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transform-upscale-image-with-transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "cb0fad8e168bbba71f79ad0db82f0562f002c3b6faac5049dab4eb91463deede",
+      "skillPath": "skills/transform-upscale-image-with-transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
+    },
+    "transloadit": {
+      "commit": "f627757b56f4212fef968a3efdfb514ad19a304c",
+      "computedHash": "853993d34646f922cfdd9e1ab90f49a52a888e7680449640407b035f591c83d5",
+      "skillPath": "skills/transloadit/SKILL.md",
+      "source": "transloadit/skills",
+      "sourceType": "github"
     },
     "trigger-authoring-chat-agent": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "d19e85a1271d5154237734787fb998e6ea3b8e0492e2b426f424fada6d944512",
       "skillPath": "trigger-authoring-chat-agent/SKILL.md",
-      "computedHash": "53627bf05394f5767859a8efd2baeb45ae9aef86b74bc3326a0227ff53df840f"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "trigger-chat-agent-advanced": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "4d6d5c2d797d6c9ab795accc5727c928af50d92756e1718443255b3db4b538db",
       "skillPath": "trigger-chat-agent-advanced/SKILL.md",
-      "computedHash": "8bc6e228ee2d0b7d6d93e9e0db7696fa57b914f3ac1d371cb74f9787315eba34"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "trigger-cost-savings": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "5909280cf81852c7bfe270f8e76b0aee3193533c40618a205405a60c27b45219",
       "skillPath": "trigger-cost-savings/SKILL.md",
-      "computedHash": "ad30d5147201b25597913a669e7e87abee7356328b66838498a8342b214f6ec9"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "trigger-realtime": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "f422106c256757a18bfda750441bd23d32ffe4671c6c55e9028b4b26b824ec90",
       "skillPath": "trigger-realtime/SKILL.md",
-      "computedHash": "6b458605a5d696868d1db725a56c4994f7b624618b3bf368b96ad7d3a028e928"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "trigger-setup": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "12535dacd83462031f03034b3b99c82b49747fdc0dbb183ce6fa2fc2b9a77dae",
       "skillPath": "trigger-setup/SKILL.md",
-      "computedHash": "d05b406ad44a0190208e6258525fd78c931cbcbb4ead4a5ec6fb82114fae7724"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "trigger-tasks": {
-      "source": "triggerdotdev/skills",
-      "sourceType": "github",
+      "computedHash": "232531635f881b3865d0dda53e596f68a491ae81c9f32937b613213e3ba6a87c",
       "skillPath": "trigger-tasks/SKILL.md",
-      "computedHash": "fc5371f0356358a13a07b8d5f72f7e537002d4b0c50f3d2dacd57d10a2163cfa"
+      "source": "triggerdotdev/skills",
+      "sourceType": "github"
     },
     "zustand-patterns": {
-      "source": "yonatangross/orchestkit",
-      "sourceType": "github",
+      "computedHash": "6a1dfbfcfd06b69903f2ca9f79bc5493536c56c262660f2cd4ff128dae913c76",
       "skillPath": "plugins/ork/skills/zustand-patterns/SKILL.md",
-      "computedHash": "255d684aeb3a7902c6702b00b25b6c0929a6f9b1feeb773f2522bd443b2f4b7a"
+      "source": "yonatangross/orchestkit",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

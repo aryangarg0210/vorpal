@@ -54,7 +54,7 @@ export function WorkflowCard({ workflow }: { workflow: WorkflowSummary }) {
           between the two icons fall through to the link underneath.
         */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-2">
-        {editable ? <WorkflowThumbnailPicker /> : <span />}
+        {editable ? <WorkflowThumbnailPicker workflowId={workflow.id} /> : <span />}
         <WorkflowCardMenu workflow={workflow} href={href} />
       </div>
     </div>

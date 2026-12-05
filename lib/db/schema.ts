@@ -356,6 +356,80 @@ export const workflowNodeRuns = pgTable(
  */
 export const workflowsRelations = relations(workflows, ({ many }) => ({
   runs: many(workflowRuns),
+  assets: many(assets),
+}))
+
+export const assetSourceEnum = pgEnum("asset_source", [
+  "upload",
+  "derived",
+  "thumbnail",
+])
+
+export const assetStatusEnum = pgEnum("asset_status", [
+  "pending",
+  "ready",
+  "deleted",
+])
+
+export const assets = pgTable(
+  "assets",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
+    orgId: text("org_id").notNull(),
+    userId: text("user_id"),
+    workflowId: uuid("workflow_id").references(() => workflows.id, {
+      onDelete: "set null",
+    }),
+    bucketKey: text("bucket_key").notNull().unique(),
+    filename: text("filename"),
+    sha256: text("sha256"),
+    mimeType: text("mime_type").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull(),
+    width: integer("width"),
+    height: integer("height"),
+    durationMs: integer("duration_ms"),
+    thumbnailAssetId: uuid("thumbnail_asset_id"),
+    source: assetSourceEnum("source").notNull().default("upload"),
+    status: assetStatusEnum("status").notNull().default("pending"),
+    provider: text("provider").notNull().default("r2"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("assets_org_status_created_idx").on(
+      table.orgId,
+      table.status,
+      desc(table.createdAt),
+      desc(table.id)
+    ),
+    uniqueIndex("assets_org_sha256_ready_uidx")
+      .on(table.orgId, table.sha256)
+      .where(sql`${table.sha256} is not null and ${table.status} = 'ready'`),
+    index("assets_pending_created_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'pending'`),
+    index("assets_expires_at_idx")
+      .on(table.expiresAt)
+      .where(sql`${table.expiresAt} is not null and ${table.status} = 'ready'`),
+    index("assets_deleted_at_idx")
+      .on(table.deletedAt)
+      .where(sql`${table.deletedAt} is not null`),
+    index("assets_workflow_id_idx")
+      .on(table.workflowId)
+      .where(sql`${table.workflowId} is not null`),
+  ]
+)
+
+export const assetsRelations = relations(assets, ({ one }) => ({
+  workflow: one(workflows, {
+    fields: [assets.workflowId],
+    references: [workflows.id],
+  }),
 }))
 
 export const workflowRunsRelations = relations(
