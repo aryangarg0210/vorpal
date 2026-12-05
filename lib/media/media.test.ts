@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from "vitest"
 
+import { config } from "@/configs/config"
 import type { AssetRow } from "@/lib/storage/asset-repository"
 import type { ObjectStoragePort, PutStreamInput } from "@/lib/storage/port"
 import { MAX_UPLOAD_BYTES } from "@/lib/storage/validation"
 
 import { ingestExternalMedia } from "./ingest"
-import { MediaError } from "./types"
+import { processMedia } from "./router"
+import {
+  MediaError,
+  type MediaAdapter,
+  type MediaOperationKind,
+  type MediaRequest,
+  type MediaResult,
+} from "./types"
 
 function createInMemoryStorage(options?: {
   failPutAfterChunk?: boolean
@@ -490,5 +498,310 @@ describe("ingestExternalMedia", () => {
         }
       )
     ).rejects.toThrow("db write failed")
+  })
+})
+
+function makeMediaRequest(
+  overrides?: Partial<MediaRequest>
+): MediaRequest {
+  return {
+    asset: {
+      id: "asset_1",
+      url: "https://r2.example.test/source.png",
+      mimeType: "image/png",
+      bytes: 1024,
+    },
+    operation: {
+      kind: "image.crop",
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+    },
+    context: {
+      orgId: "org_1",
+      workflowId: "wf_1",
+      runId: "run_1",
+      nodeRunId: "nr_1",
+    },
+    ...overrides,
+  }
+}
+
+function makeStubAdapter(
+  name: string,
+  options: {
+    supports: MediaOperationKind[] | ((kind: MediaOperationKind) => boolean)
+    process?: (request: MediaRequest) => Promise<MediaResult>
+  }
+): {
+  adapter: MediaAdapter
+  calls: MediaRequest[]
+} {
+  const calls: MediaRequest[] = []
+  const { supports } = options
+  const supportsFn =
+    typeof supports === "function"
+      ? supports
+      : (kind: MediaOperationKind) => supports.includes(kind)
+
+  const adapter: MediaAdapter = {
+    name,
+    supports: supportsFn,
+    async process(request) {
+      calls.push(request)
+      if (options.process) {
+        return options.process(request)
+      }
+      return {
+        asset: request.asset,
+        costUsdMicros: 0,
+        provider: name,
+      }
+    },
+  }
+
+  return { adapter, calls }
+}
+
+describe("processMedia", () => {
+  it("routes an operation to the configured primary adapter by operation.kind", async () => {
+    const primary = makeStubAdapter("primary", {
+      supports: ["image.crop", "image.resize"],
+      process: async (req) => ({
+        asset: { ...req.asset, id: "cropped_1" },
+        costUsdMicros: 0,
+        provider: "primary",
+      }),
+    })
+    const fallback = makeStubAdapter("fallback", {
+      supports: ["image.crop", "image.enhance"],
+      process: async (req) => ({
+        asset: { ...req.asset, id: "enhanced_1" },
+        costUsdMicros: 250,
+        provider: "fallback",
+      }),
+    })
+
+    const cropResult = await processMedia(makeMediaRequest(), {
+      adapters: [primary.adapter, fallback.adapter],
+      routes: {
+        "image.crop": ["primary", "fallback"],
+      },
+      defaultOrder: ["fallback", "primary"],
+    })
+
+    expect(cropResult.provider).toBe("primary")
+    expect(cropResult.asset?.id).toBe("cropped_1")
+    expect(primary.calls).toHaveLength(1)
+    expect(fallback.calls).toHaveLength(0)
+
+    const enhanceResult = await processMedia(
+      makeMediaRequest({ operation: { kind: "image.enhance" } }),
+      {
+        adapters: new Map([
+          ["primary", primary.adapter],
+          ["fallback", fallback.adapter],
+        ]),
+        defaultOrder: ["primary", "fallback"],
+      }
+    )
+
+    expect(enhanceResult.provider).toBe("fallback")
+    expect(enhanceResult.asset?.id).toBe("enhanced_1")
+    expect(primary.calls).toHaveLength(1)
+    expect(fallback.calls).toHaveLength(1)
+  })
+
+  it("delegates to fallback when primary fails with quota_exceeded or provider_unavailable", async () => {
+    const quotaPrimary = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+      process: async () => {
+        throw new MediaError("quota_exceeded", "Monthly quota exhausted", {
+          retryable: false,
+        })
+      },
+    })
+    const fallback = makeStubAdapter("fallback", {
+      supports: ["image.crop"],
+      process: async (req) => ({
+        asset: { ...req.asset, id: "fallback_1" },
+        costUsdMicros: 100,
+        provider: "fallback",
+      }),
+    })
+
+    const result = await processMedia(makeMediaRequest(), {
+      adapters: [quotaPrimary.adapter, fallback.adapter],
+      defaultOrder: ["primary", "fallback"],
+    })
+
+    expect(result.provider).toBe("fallback")
+    expect(result.asset?.id).toBe("fallback_1")
+    expect(quotaPrimary.calls).toHaveLength(1)
+    expect(fallback.calls).toHaveLength(1)
+
+    const unavailablePrimary = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+      process: async () => {
+        throw new MediaError("provider_unavailable", "Provider down", {
+          retryable: true,
+        })
+      },
+    })
+    const secondFallback = makeStubAdapter("fallback", {
+      supports: ["image.crop"],
+    })
+
+    const result2 = await processMedia(makeMediaRequest(), {
+      adapters: [unavailablePrimary.adapter, secondFallback.adapter],
+      defaultOrder: ["primary", "fallback"],
+    })
+
+    expect(result2.provider).toBe("fallback")
+    expect(secondFallback.calls).toHaveLength(1)
+  })
+
+  it("rethrows invalid_input and upstream errors immediately without invoking fallback", async () => {
+    const primaryInvalid = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+      process: async () => {
+        throw new MediaError("invalid_input", "Crop rectangle out of bounds", {
+          retryable: false,
+        })
+      },
+    })
+    const fallback = makeStubAdapter("fallback", {
+      supports: ["image.crop"],
+    })
+
+    await expect(
+      processMedia(makeMediaRequest(), {
+        adapters: [primaryInvalid.adapter, fallback.adapter],
+        defaultOrder: ["primary", "fallback"],
+      })
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "invalid_input",
+      retryable: false,
+    })
+
+    expect(primaryInvalid.calls).toHaveLength(1)
+    expect(fallback.calls).toHaveLength(0)
+
+    const primaryUpstream = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+      process: async () => {
+        throw new MediaError("upstream", "503 Service Unavailable", {
+          retryable: true,
+        })
+      },
+    })
+
+    await expect(
+      processMedia(makeMediaRequest(), {
+        adapters: [primaryUpstream.adapter, fallback.adapter],
+        defaultOrder: ["primary", "fallback"],
+      })
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "upstream",
+      retryable: true,
+    })
+
+    expect(fallback.calls).toHaveLength(0)
+  })
+
+  it("does not fall back when abortSignal is aborted or adapter throws AbortError", async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    const primary = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+    })
+    const fallback = makeStubAdapter("fallback", {
+      supports: ["image.crop"],
+    })
+
+    await expect(
+      processMedia(makeMediaRequest({ abortSignal: controller.signal }), {
+        adapters: [primary.adapter, fallback.adapter],
+        defaultOrder: ["primary", "fallback"],
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+
+    expect(primary.calls).toHaveLength(0)
+    expect(fallback.calls).toHaveLength(0)
+
+    const abortThrowingPrimary = makeStubAdapter("primary", {
+      supports: ["image.crop"],
+      process: async () => {
+        const err = new Error("Aborted")
+        err.name = "AbortError"
+        throw err
+      },
+    })
+
+    await expect(
+      processMedia(makeMediaRequest(), {
+        adapters: [abortThrowingPrimary.adapter, fallback.adapter],
+        defaultOrder: ["primary", "fallback"],
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+
+    expect(abortThrowingPrimary.calls).toHaveLength(1)
+    expect(fallback.calls).toHaveLength(0)
+  })
+
+  it("throws non-retryable provider_unavailable when no supporting adapter is registered or configured", async () => {
+    const nonSupporting = makeStubAdapter("primary", {
+      supports: ["image.resize"],
+    })
+
+    await expect(
+      processMedia(makeMediaRequest(), {
+        adapters: [nonSupporting.adapter],
+        defaultOrder: ["primary", "missing"],
+      })
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "provider_unavailable",
+      retryable: false,
+    })
+  })
+})
+
+describe("config.transloadit and config.media", () => {
+  it("reads transloadit credentials and media routing overrides lazily without throwing on invalid JSON", () => {
+    const originalEnv = { ...process.env }
+    try {
+      process.env.TRANSLOADIT_KEY = "tl_key"
+      process.env.TRANSLOADIT_SECRET = "tl_secret"
+      process.env.TRANSLOADIT_EXPORT_CREDENTIALS = "r2_creds"
+      process.env.TRANSLOADIT_WEBHOOK_SECRET = "wh_secret"
+      process.env.MEDIA_DEFAULT_ORDER = "transloadit, sharp"
+      process.env.MEDIA_ROUTES = JSON.stringify({
+        "image.crop": ["sharp", "transloadit"],
+      })
+
+      expect(config.transloadit.key).toBe("tl_key")
+      expect(config.transloadit.secret).toBe("tl_secret")
+      expect(config.transloadit.exportCredentials).toBe("r2_creds")
+      expect(config.transloadit.webhookSecret).toBe("wh_secret")
+      expect(config.media.defaultOrder).toEqual(["transloadit", "sharp"])
+      expect(config.media.routeOverrides).toEqual({
+        "image.crop": ["sharp", "transloadit"],
+      })
+
+      process.env.MEDIA_ROUTES = "{not-valid-json"
+      expect(config.media.routeOverrides).toEqual({})
+
+      delete process.env.MEDIA_DEFAULT_ORDER
+      delete process.env.MEDIA_ROUTES
+      expect(config.media.defaultOrder.length).toBeGreaterThan(0)
+      expect(config.media.routeOverrides).toEqual({})
+    } finally {
+      process.env = originalEnv
+    }
   })
 })
