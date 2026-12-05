@@ -1,19 +1,22 @@
 import { createHmac } from "node:crypto"
 
 import { ApiError, HTTPError } from "@transloadit/node"
+import sharp from "sharp"
 import { describe, expect, it, vi } from "vitest"
 
 import { config } from "@/configs/config"
 import type { AssetRow } from "@/lib/storage/asset-repository"
-import type { ObjectStoragePort, PutStreamInput } from "@/lib/storage/port"
+import { StorageConfigError, type ObjectStoragePort, type PutStreamInput } from "@/lib/storage/port"
 import { MAX_UPLOAD_BYTES } from "@/lib/storage/validation"
 
+import { createSharpAdapter } from "./adapters/sharp"
 import {
   createTransloaditAdapter,
   verifyTransloaditSignature,
   type TransloaditAssemblyLike,
   type TransloaditClientLike,
 } from "./adapters/transloadit"
+import { getMediaProcessor } from "./index"
 import { ingestExternalMedia } from "./ingest"
 import { processMedia } from "./router"
 import {
@@ -27,9 +30,11 @@ import {
 function createInMemoryStorage(options?: {
   failPutAfterChunk?: boolean
   failDelete?: boolean
+  failPresignRead?: boolean
 }): {
   storage: ObjectStoragePort
   putCalls: Array<{ key: string; contentType: string; contentLength?: number; bytes: number; body: unknown }>
+  buffers: Map<string, Buffer>
   deletedBatches: string[][]
 } {
   const putCalls: Array<{
@@ -39,6 +44,7 @@ function createInMemoryStorage(options?: {
     bytes: number
     body: unknown
   }> = []
+  const buffers = new Map<string, Buffer>()
   const deletedBatches: string[][] = []
 
   const storage: ObjectStoragePort = {
@@ -46,15 +52,20 @@ function createInMemoryStorage(options?: {
       throw new Error("not implemented in test")
     },
     async createPresignedReadUrl(input) {
+      if (options?.failPresignRead) {
+        throw new Error("presign read failed")
+      }
       return `https://r2.example.test/${input.key}?sig=read&ttl=${input.expiresInSec}`
     },
     async putStream(input: PutStreamInput) {
       let total = 0
+      const chunks: Uint8Array[] = []
       if (input.body instanceof ReadableStream) {
         const reader = input.body.getReader()
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
+          chunks.push(value)
           total += value.byteLength
           if (options?.failPutAfterChunk) {
             await reader.cancel()
@@ -62,6 +73,7 @@ function createInMemoryStorage(options?: {
           }
         }
       }
+      buffers.set(input.key, Buffer.concat(chunks, total))
       putCalls.push({
         key: input.key,
         contentType: input.contentType,
@@ -82,7 +94,7 @@ function createInMemoryStorage(options?: {
     },
   }
 
-  return { storage, putCalls, deletedBatches }
+  return { storage, putCalls, buffers, deletedBatches }
 }
 
 function streamFromChunks(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -1593,5 +1605,454 @@ describe("verifyTransloaditSignature", () => {
     expect(verifyTransloaditSignature(body, `sha256:${hex.slice(0, 62)}`, secret)).toBe(false)
     expect(verifyTransloaditSignature(body, `sha256:${"0".repeat(64)}`, secret)).toBe(false)
     expect(verifyTransloaditSignature(`${body} `, `sha256:${hex}`, secret)).toBe(false)
+  })
+})
+
+async function make4x4Image(format: "png" | "jpeg" | "webp" = "png"): Promise<Buffer> {
+  const raw = Buffer.alloc(4 * 4 * 4)
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      const idx = (y * 4 + x) * 4
+      const inCrop = x >= 1 && x <= 2 && y >= 1 && y <= 2
+      raw[idx] = inCrop ? 10 : 240
+      raw[idx + 1] = inCrop ? 200 : 20
+      raw[idx + 2] = inCrop ? 40 : 30
+      raw[idx + 3] = 255
+    }
+  }
+  const base = sharp(raw, { raw: { width: 4, height: 4, channels: 4 } })
+  if (format === "jpeg") return base.jpeg().toBuffer()
+  if (format === "webp") return base.webp().toBuffer()
+  return base.png().toBuffer()
+}
+
+describe("createSharpAdapter", () => {
+  it("reports supports() only for image.crop and image.resize", () => {
+    const { storage } = createInMemoryStorage()
+    const adapter = createSharpAdapter({ storage })
+
+    expect(adapter.name).toBe("sharp")
+    expect(adapter.supports("image.crop")).toBe(true)
+    expect(adapter.supports("image.resize")).toBe(true)
+    expect(adapter.supports("image.enhance")).toBe(false)
+    expect(adapter.supports("image.upscale")).toBe(false)
+    expect(adapter.supports("image.bg_remove")).toBe(false)
+    expect(adapter.supports("image.face_detect")).toBe(false)
+    expect(adapter.supports("video.trim")).toBe(false)
+    expect(adapter.supports("video.thumbnail")).toBe(false)
+    expect(adapter.supports("audio.transcribe")).toBe(false)
+  })
+
+  it("crops a 2x2 region at (1, 1) from a 4x4 PNG and streams valid PNG with zero cost", async () => {
+    const { storage, putCalls, buffers, deletedBatches } = createInMemoryStorage()
+    const sourcePng = await make4x4Image("png")
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        workflowId: input.workflowId ?? null,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "sharp",
+      })
+    )
+
+    const adapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset,
+      fetch: async () =>
+        new Response(new Uint8Array(sourcePng), {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "content-length": String(sourcePng.byteLength),
+          },
+        }),
+      generateId: () => "0194b1a0-0000-7000-8000-000000000501",
+    })
+
+    const result = await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.crop", x: 1, y: 1, width: 2, height: 2 },
+      })
+    )
+
+    const expectedKey =
+      "orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000501.png"
+
+    expect(putCalls).toHaveLength(1)
+    expect(putCalls[0]!.key).toBe(expectedKey)
+    expect(putCalls[0]!.contentType).toBe("image/png")
+    expect(putCalls[0]!.body).toBeInstanceOf(ReadableStream)
+
+    const outputBuffer = buffers.get(expectedKey)
+    expect(outputBuffer).toBeDefined()
+    const outMeta = await sharp(outputBuffer!).metadata()
+    expect(outMeta.format).toBe("png")
+    expect(outMeta.width).toBe(2)
+    expect(outMeta.height).toBe(2)
+
+    const { data: pixels } = await sharp(outputBuffer!)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    expect(pixels[0]).toBe(10)
+    expect(pixels[1]).toBe(200)
+    expect(pixels[2]).toBe(40)
+
+    expect(insertDerivedAsset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "0194b1a0-0000-7000-8000-000000000501",
+        orgId: "org_1",
+        workflowId: "wf_1",
+        bucketKey: expectedKey,
+        mimeType: "image/png",
+        bytes: outputBuffer!.byteLength,
+        width: 2,
+        height: 2,
+        provider: "sharp",
+      })
+    )
+
+    expect(result).toEqual({
+      asset: {
+        id: "0194b1a0-0000-7000-8000-000000000501",
+        url: `https://r2.example.test/${expectedKey}?sig=read&ttl=7200`,
+        mimeType: "image/png",
+        name: "0194b1a0-0000-7000-8000-000000000501.png",
+        bytes: outputBuffer!.byteLength,
+        width: 2,
+        height: 2,
+        durationMs: undefined,
+        thumbnailUrl: `https://r2.example.test/${expectedKey}?sig=read&ttl=7200`,
+      },
+      costUsdMicros: 0,
+      provider: "sharp",
+    })
+    expect(deletedBatches).toEqual([])
+  })
+
+  it("resizes images and preserves jpeg/webp source formats", async () => {
+    const { storage, putCalls, buffers } = createInMemoryStorage()
+    const sourcePng = await make4x4Image("png")
+    const sourceJpeg = await make4x4Image("jpeg")
+    const sourceWebp = await make4x4Image("webp")
+
+    const insertDerivedAsset = vi.fn(async (input) =>
+      makeFakeAssetRow({
+        id: input.id,
+        orgId: input.orgId,
+        bucketKey: input.bucketKey,
+        filename: input.filename ?? null,
+        mimeType: input.mimeType,
+        bytes: input.bytes,
+        width: input.width ?? null,
+        height: input.height ?? null,
+        provider: input.provider ?? "sharp",
+      })
+    )
+
+    const sources: Record<string, { buf: Buffer; mime: string }> = {
+      "https://r2.example.test/source.png": { buf: sourcePng, mime: "image/png" },
+      "https://r2.example.test/source.jpg": { buf: sourceJpeg, mime: "image/jpeg" },
+      "https://r2.example.test/source.webp": { buf: sourceWebp, mime: "image/webp" },
+    }
+
+    let counter = 0
+    const adapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset,
+      fetch: async (url) => {
+        const entry = sources[String(url)]!
+        return new Response(new Uint8Array(entry.buf), {
+          status: 200,
+          headers: { "content-type": entry.mime },
+        })
+      },
+      generateId: () => `0194b1a0-0000-7000-8000-00000000060${++counter}`,
+    })
+
+    const pngRes = await adapter.process(
+      makeMediaRequest({
+        operation: { kind: "image.resize", width: 2, height: 2, fit: "cover" },
+      })
+    )
+    expect(pngRes.costUsdMicros).toBe(0)
+    expect(pngRes.provider).toBe("sharp")
+    expect(pngRes.asset?.width).toBe(2)
+    expect(pngRes.asset?.height).toBe(2)
+    expect(pngRes.asset?.mimeType).toBe("image/png")
+
+    const jpegRes = await adapter.process(
+      makeMediaRequest({
+        asset: {
+          id: "asset_jpg",
+          url: "https://r2.example.test/source.jpg",
+          mimeType: "image/jpeg",
+          bytes: sourceJpeg.byteLength,
+        },
+        operation: { kind: "image.resize", width: 2 },
+      })
+    )
+    expect(jpegRes.asset?.mimeType).toBe("image/jpeg")
+    expect(putCalls[1]!.key).toMatch(/\.jpg$/)
+    const jpegMeta = await sharp(buffers.get(putCalls[1]!.key)!).metadata()
+    expect(jpegMeta.format).toBe("jpeg")
+    expect(jpegMeta.width).toBe(2)
+
+    const webpRes = await adapter.process(
+      makeMediaRequest({
+        asset: {
+          id: "asset_webp",
+          url: "https://r2.example.test/source.webp",
+          mimeType: "image/webp",
+          bytes: sourceWebp.byteLength,
+        },
+        operation: { kind: "image.crop", x: 0, y: 0, width: 3, height: 3 },
+      })
+    )
+    expect(webpRes.asset?.mimeType).toBe("image/webp")
+    expect(putCalls[2]!.key).toMatch(/\.webp$/)
+    const webpMeta = await sharp(buffers.get(putCalls[2]!.key)!).metadata()
+    expect(webpMeta.format).toBe("webp")
+    expect(webpMeta.width).toBe(3)
+    expect(webpMeta.height).toBe(3)
+  })
+
+  it("rejects out-of-bounds crop rectangles with non-retryable MediaError(invalid_input)", async () => {
+    const { storage, putCalls } = createInMemoryStorage()
+    const sourcePng = await make4x4Image("png")
+    const insertDerivedAsset = vi.fn()
+
+    const adapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset,
+      fetch: async () =>
+        new Response(new Uint8Array(sourcePng), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+    })
+
+    for (const op of [
+      { kind: "image.crop" as const, x: 3, y: 1, width: 2, height: 2 },
+      { kind: "image.crop" as const, x: 0, y: 3, width: 2, height: 2 },
+      { kind: "image.crop" as const, x: 0, y: 0, width: 5, height: 4 },
+    ]) {
+      await expect(
+        adapter.process(makeMediaRequest({ operation: op }))
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        code: "invalid_input",
+        retryable: false,
+      })
+    }
+
+    expect(putCalls).toHaveLength(0)
+    expect(insertDerivedAsset).not.toHaveBeenCalled()
+  })
+
+  it("rejects invalid crop/resize dimensions before fetching and maps HTTP/abort/decode errors", async () => {
+    const { storage, putCalls } = createInMemoryStorage()
+    const fetchSpy = vi.fn()
+    const adapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset: vi.fn(),
+      fetch: fetchSpy,
+    })
+
+    for (const operation of [
+      { kind: "image.crop" as const, x: -1, y: 0, width: 2, height: 2 },
+      { kind: "image.crop" as const, x: 0, y: 0, width: 0, height: 2 },
+      { kind: "image.crop" as const, x: 1.5, y: 0, width: 2, height: 2 },
+      { kind: "image.crop" as const, x: Number.NaN, y: 0, width: 2, height: 2 },
+      { kind: "image.resize" as const },
+      { kind: "image.resize" as const, width: 0 },
+      { kind: "image.resize" as const, width: 2.5 },
+      { kind: "image.resize" as const, height: Number.POSITIVE_INFINITY },
+    ]) {
+      await expect(
+        adapter.process(makeMediaRequest({ operation }))
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        code: "invalid_input",
+        retryable: false,
+      })
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    const statusCases = [
+      { status: 408, retryable: true },
+      { status: 429, retryable: true },
+      { status: 503, retryable: true },
+      { status: 404, retryable: false },
+    ]
+    for (const item of statusCases) {
+      const statusAdapter = createSharpAdapter({
+        storage,
+        insertDerivedAsset: vi.fn(),
+        fetch: async () => new Response("err", { status: item.status }),
+      })
+      await expect(
+        statusAdapter.process(
+          makeMediaRequest({ operation: { kind: "image.resize", width: 2 } })
+        )
+      ).rejects.toMatchObject({
+        name: "MediaError",
+        code: "upstream",
+        retryable: item.retryable,
+      })
+    }
+
+    const corruptAdapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset: vi.fn(),
+      fetch: async () =>
+        new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+    })
+    await expect(
+      corruptAdapter.process(
+        makeMediaRequest({ operation: { kind: "image.resize", width: 2 } })
+      )
+    ).rejects.toMatchObject({
+      name: "MediaError",
+      code: "invalid_input",
+      retryable: false,
+    })
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      adapter.process(
+        makeMediaRequest({
+          operation: { kind: "image.resize", width: 2 },
+          abortSignal: controller.signal,
+        })
+      )
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(putCalls).toHaveLength(0)
+  })
+
+  it("cleans up the R2 key when insertDerivedAsset or createPresignedReadUrl fails", async () => {
+    const sourcePng = await make4x4Image("png")
+
+    const dbFailStorage = createInMemoryStorage()
+    const dbFailAdapter = createSharpAdapter({
+      storage: dbFailStorage.storage,
+      insertDerivedAsset: async () => {
+        throw new Error("db write failed")
+      },
+      fetch: async () =>
+        new Response(new Uint8Array(sourcePng), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      generateId: () => "0194b1a0-0000-7000-8000-000000000701",
+    })
+
+    await expect(
+      dbFailAdapter.process(
+        makeMediaRequest({ operation: { kind: "image.crop", x: 0, y: 0, width: 2, height: 2 } })
+      )
+    ).rejects.toThrow("db write failed")
+
+    expect(dbFailStorage.deletedBatches).toEqual([
+      ["orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000701.png"],
+    ])
+
+    const presignFailStorage = createInMemoryStorage({ failPresignRead: true })
+    const presignFailAdapter = createSharpAdapter({
+      storage: presignFailStorage.storage,
+      insertDerivedAsset: async (input) =>
+        makeFakeAssetRow({
+          id: input.id,
+          orgId: input.orgId,
+          bucketKey: input.bucketKey,
+          mimeType: input.mimeType,
+          bytes: input.bytes,
+        }),
+      fetch: async () =>
+        new Response(new Uint8Array(sourcePng), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      generateId: () => "0194b1a0-0000-7000-8000-000000000702",
+    })
+
+    await expect(
+      presignFailAdapter.process(
+        makeMediaRequest({ operation: { kind: "image.crop", x: 0, y: 0, width: 2, height: 2 } })
+      )
+    ).rejects.toThrow("presign read failed")
+
+    expect(presignFailStorage.deletedBatches).toEqual([
+      ["orgs/org_1/derived/wf_1/run_1/nr_1/0194b1a0-0000-7000-8000-000000000702.png"],
+    ])
+  })
+})
+
+describe("getMediaProcessor", () => {
+  it("throws StorageConfigError when R2 storage is unconfigured and routes defaultOrder to sharp before transloadit", async () => {
+    const originalEnv = { ...process.env }
+    try {
+      delete process.env.R2_ACCOUNT_ID
+      delete process.env.R2_S3_ENDPOINT
+      delete process.env.R2_BUCKET
+      delete process.env.R2_ACCESS_KEY_ID
+      delete process.env.R2_SECRET_ACCESS_KEY
+
+      expect(() => getMediaProcessor()).toThrow(StorageConfigError)
+    } finally {
+      process.env = originalEnv
+    }
+
+    const { storage } = createInMemoryStorage()
+    const sourcePng = await make4x4Image("png")
+    const sharpAdapter = createSharpAdapter({
+      storage,
+      insertDerivedAsset: async (input) =>
+        makeFakeAssetRow({
+          id: input.id,
+          orgId: input.orgId,
+          bucketKey: input.bucketKey,
+          mimeType: input.mimeType,
+          bytes: input.bytes,
+          width: input.width ?? null,
+          height: input.height ?? null,
+          provider: input.provider ?? "sharp",
+        }),
+      fetch: async () =>
+        new Response(new Uint8Array(sourcePng), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      generateId: () => "0194b1a0-0000-7000-8000-000000000801",
+    })
+    const { client, calls: transloaditCalls } = makeFakeTransloaditClient(
+      async () => ({ assembly_id: "never", ok: "ASSEMBLY_COMPLETED" })
+    )
+    const transloaditAdapter = createTransloaditAdapter({ client, storage })
+
+    const result = await processMedia(
+      makeMediaRequest({
+        operation: { kind: "image.crop", x: 0, y: 0, width: 2, height: 2 },
+      }),
+      {
+        adapters: [sharpAdapter, transloaditAdapter],
+        routes: config.media.routeOverrides,
+        defaultOrder: config.media.defaultOrder,
+      }
+    )
+
+    expect(result.provider).toBe("sharp")
+    expect(result.costUsdMicros).toBe(0)
+    expect(transloaditCalls).toHaveLength(0)
   })
 })
