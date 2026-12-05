@@ -24,6 +24,7 @@ import {
 
 type LlmNodeActions = {
   setValue: (portId: PortId, value: PortValue) => void
+  setValues: (patch: Record<PortId, PortValue>) => void
   /** Switches the active model. See below for why this is not just `setValue`. */
   setModel: (variantId: string) => void
   setGroupOpen: (groupId: string, open: boolean) => void
@@ -44,6 +45,14 @@ export function useLlmNode(
     (portId: PortId, value: PortValue) => {
       const values = { ...(currentData()?.values ?? {}) }
       updateNodeData(nodeId, { values: { ...values, [portId]: value } })
+    },
+    [currentData, nodeId, updateNodeData]
+  )
+
+  const setValues = useCallback(
+    (patch: Record<PortId, PortValue>) => {
+      const values = { ...(currentData()?.values ?? {}) }
+      updateNodeData(nodeId, { values: { ...values, ...patch } })
     },
     [currentData, nodeId, updateNodeData]
   )
@@ -154,5 +163,5 @@ export function useLlmNode(
     [currentData, definition, nodeId, updateNodeData]
   )
 
-  return { setValue, setModel, setGroupOpen }
+  return { setValue, setValues, setModel, setGroupOpen }
 }

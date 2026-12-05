@@ -247,13 +247,25 @@ function SortableFieldRowImpl({
     transition,
   }
 
+  const control = defaultControlFor(types)
+  const isUpload = control.kind === "upload"
+
   const handleRename = useCallback(
     (next: string) => onRename(portId, next),
     [onRename, portId]
   )
   const handleCommit = useCallback(
-    (next: PortValue) => onCommit(portId, next),
-    [onCommit, portId]
+    (next: PortValue) => {
+      if (isUpload && Array.isArray(next)) {
+        // Keep 1 uploaded item as a single AssetRef so single-arity downstream nodes still accept it.
+        const normalized =
+          next.length === 0 ? null : next.length === 1 ? next[0]! : next
+        onCommit(portId, normalized)
+        return
+      }
+      onCommit(portId, next)
+    },
+    [isUpload, onCommit, portId]
   )
 
   const spec = PORT_TYPES[types[0]]
@@ -266,11 +278,12 @@ function SortableFieldRowImpl({
       portId={portId}
       label={label}
       types={types}
+      arity={isUpload ? "list" : "single"}
       description={FIELD_DESCRIPTIONS[types[0]] ?? spec?.label}
       direction="output"
       // A Request field is an output the *caller* fills in, so it renders the
       // editor its type would get on an input rather than a read-only preview.
-      control={defaultControlFor(types)}
+      control={control}
       value={value}
       onCommit={handleCommit}
       renamable

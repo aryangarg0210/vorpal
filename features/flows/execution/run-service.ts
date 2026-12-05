@@ -20,12 +20,17 @@ import { auth, runs, tasks } from "@trigger.dev/sdk"
 // executor and every provider SDK into the Next.js server bundle.
 import type { workflowRunTask } from "@/trigger/workflow-run"
 
+import { AssetError, assertOrgAssetsReady } from "@/lib/storage/asset-service"
+
 import { WorkflowError } from "../lib/errors"
 // Registers every node type. The planner reads the registry and nothing else,
 // so without this side-effect import each node is "unknown" and every graph
 // is refused before it can run.
 import "../nodes/definitions"
-import type { PortValue } from "../nodes/registries"
+import {
+  collectExecutionValues,
+  type PortValue,
+} from "../nodes/registries"
 import { MAX_DAILY_RUNS_PER_ORG, MAX_LIVE_RUNS_PER_ORG } from "./limits"
 import { planExecution, type ExecutionPlan, type PlanIssue } from "./plan"
 import {
@@ -99,6 +104,18 @@ export async function startWorkflowRun(
       ? await reusableOutputs({ orgId, workflowId, plan, nodeId: scope.nodeId })
       : undefined
   if (reused && !reused.ok) return { ok: false, issues: [reused.issue] }
+
+  await assertOrgAssetsReady(
+    orgId,
+    input.input,
+    reused?.outputs,
+    ...plan.nodes.map((node) => collectExecutionValues(node.resolved))
+  ).catch((error: unknown) => {
+    if (error instanceof AssetError) {
+      throw new WorkflowError("validation", error.message)
+    }
+    throw error
+  })
 
   await assertOrgQuota(orgId)
 

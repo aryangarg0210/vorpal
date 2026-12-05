@@ -43,6 +43,13 @@
       "when": 1795412703593,
       "tag": "0005_seed_research_paper_template",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796459205963,
+      "tag": "0006_assets_storage",
+      "breakpoints": true
     }
   ]
 }

@@ -70,11 +70,17 @@ import type {
   PortValue,
 } from "@/features/flows/nodes/registries"
 
+import {
+  AssetError,
+  hydrateAssetRefsInRecord,
+} from "@/lib/storage/asset-service"
+
 import type { NodeRunPayload } from "./nodes/node-task"
 // Importing a node task gives the batch call a concrete task type to key its
 // result types off. Every task built by `defineNodeTask` shares one payload and
 // one output shape, so any of them describes all of them.
 import { llmGeminiChatTask } from "./nodes/llm"
+import type { mediaAiTask, mediaImageTask } from "./nodes/media"
 
 export type WorkflowRunPayload = {
   /** The `workflow_runs` row this run reports into, created before triggering. */
@@ -365,7 +371,27 @@ async function runLevel(
       }
     }
 
-    const dispatch = planDispatch(node.resolved, resolved.values)
+    let hydratedValues: Record<PortId, PortValue>
+    try {
+      hydratedValues = await hydrateAssetRefsInRecord(orgId, resolved.values)
+    } catch (error) {
+      const message =
+        error instanceof AssetError
+          ? error.message
+          : "Attached media assets could not be resolved."
+      const step = steps.get(nodeId)
+      if (step) {
+        step.state = "failed"
+        step.error = message
+      }
+      publish()
+      return {
+        ok: false,
+        error: `${node.resolved.label}: ${message}`,
+      }
+    }
+
+    const dispatch = planDispatch(node.resolved, hydratedValues)
     if (dispatch.issues.length > 0) {
       return {
         ok: false,
@@ -384,7 +410,7 @@ async function runLevel(
 
     pending.push({
       node,
-      values: resolved.values,
+      values: hydratedValues,
       sources: resolved.sources,
       items: dispatch.items,
       isFanOut,
@@ -461,7 +487,38 @@ async function runLevel(
       // Passthrough and inline nodes are computed here rather than dispatched.
       // Paying for a run to move a value from one port to another would double
       // the cost of every flow for nothing.
-      const result = runLocally(entry.node, entry.values, payload)
+      const rawResult = runLocally(entry.node, entry.values, payload)
+      let result: Record<PortId, PortValue>
+      try {
+        result = await hydrateAssetRefsInRecord(orgId, rawResult)
+      } catch (error) {
+        const message =
+          error instanceof AssetError
+            ? error.message
+            : "Attached media assets could not be resolved."
+        if (step) {
+          step.state = "failed"
+          step.error = message
+        }
+        const id = traceIds.get(traceKey(node.id, undefined))
+        if (id) {
+          updates.push({
+            id,
+            state: "failed",
+            inputs: entry.values,
+            inputSources: entry.sources,
+            error: message,
+            startedAt: new Date(),
+            finishedAt: new Date(),
+            durationMs: 0,
+          })
+          await updateNodeRuns(updates, since)
+        }
+        return {
+          ok: false,
+          error: `${node.resolved.label}: ${message}`,
+        }
+      }
       outputs.set(node.id, result)
 
       const id = traceIds.get(traceKey(node.id, undefined))
@@ -571,7 +628,9 @@ async function runLevel(
     const chunkDispatches = dispatches.slice(offset, offset + MAX_BATCH_ITEMS)
 
     const { runs } = await withBatchBackoff(() =>
-      batch.triggerAndWait<typeof llmGeminiChatTask>(chunk)
+      batch.triggerAndWait<
+        typeof llmGeminiChatTask | typeof mediaImageTask | typeof mediaAiTask
+      >(chunk)
     )
 
     runs.forEach((run, index) => {

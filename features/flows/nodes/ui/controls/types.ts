@@ -7,7 +7,13 @@
  * entry in the map — no consumer changes.
  */
 
-import type { ControlDescriptor, PortTypeId, PortValue } from "../../registries"
+import type {
+  ControlDescriptor,
+  PortArity,
+  PortTypeId,
+  PortValidation,
+  PortValue,
+} from "../../registries"
 
 export type ControlProps = {
   /** DOM id, paired with the row's label for assistive tech. */
@@ -15,6 +21,8 @@ export type ControlProps = {
   control: ControlDescriptor
   /** The port's declared types — an uploader derives its `accept` from these. */
   types: readonly PortTypeId[]
+  arity?: PortArity
+  validation?: PortValidation
   value: PortValue | undefined
   /** True while the port is wired: upstream owns the value, so the editor locks. */
   disabled: boolean

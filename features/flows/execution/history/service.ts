@@ -10,6 +10,7 @@
 import { runs } from "@trigger.dev/sdk"
 
 import { resolveOrgUsers } from "@/lib/liveblocks/users"
+import { refreshAssetRefsForOrg } from "@/lib/storage/asset-service"
 
 // Registers every node type, so a step's label and icon resolve from the
 // registry when the snapshot does not carry a custom one.
@@ -86,13 +87,36 @@ export async function getRunTrace(params: {
     actorsFor(params.orgId, [run]),
   ])
 
+  const steps = buildSteps(graph, executions)
+  const refreshed = await refreshAssetRefsForOrg(params.orgId, {
+    input: asRecord(run.input),
+    output: asRecord(run.output),
+    executions: steps.map((step) =>
+      step.executions.map((execution) => ({
+        inputs: execution.inputs,
+        outputs: execution.outputs,
+      }))
+    ),
+  })
+
+  steps.forEach((step, stepIndex) => {
+    const stepIo = refreshed.executions[stepIndex]
+    if (!stepIo) return
+    step.executions.forEach((execution, execIndex) => {
+      const io = stepIo[execIndex]
+      if (!io) return
+      execution.inputs = io.inputs
+      execution.outputs = io.outputs
+    })
+  })
+
   return {
     run: {
       ...toSummary(run, actors),
-      input: asRecord(run.input),
-      output: asRecord(run.output),
+      input: refreshed.input,
+      output: refreshed.output,
     },
-    steps: buildSteps(graph, executions),
+    steps,
   }
 }
 
@@ -174,7 +198,7 @@ export async function getNodeRunValue(params: {
       "The full value is no longer available."
     )
   }
-  return record[params.portId]
+  return refreshAssetRefsForOrg(params.orgId, record[params.portId])
 }
 
 /**

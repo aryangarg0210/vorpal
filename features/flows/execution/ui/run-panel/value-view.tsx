@@ -4,6 +4,10 @@ import { useState } from "react"
 import { ChevronRight, FileWarning } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import {
+  AssetPreview,
+  extractAssetRefs,
+} from "@/features/flows/nodes/ui/asset-preview"
 import { CopyButton } from "@/features/flows/nodes/ui/copy-button"
 
 import { isTruncatedValue } from "../../history/types"
@@ -74,6 +78,11 @@ function ValueBlock({ value }: { value: unknown }) {
         </span>
       </div>
     )
+  }
+
+  const assets = extractAssetRefs(value)
+  if (assets.length > 0) {
+    return <AssetPreview assets={assets} />
   }
 
   const isText = typeof value === "string"

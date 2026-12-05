@@ -387,7 +387,7 @@ export function sortPorts<T extends Port>(ports: readonly T[]): T[] {
     .map((entry) => entry.port)
 }
 
-function isAssetRef(value: unknown): value is AssetRef {
+export function isAssetRef(value: unknown): value is AssetRef {
   return (
     typeof value === "object" &&
     value !== null &&

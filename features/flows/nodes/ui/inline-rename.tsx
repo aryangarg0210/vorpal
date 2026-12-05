@@ -18,6 +18,8 @@ type InlineRenameProps = {
   onCommit: (next: string) => void
   disabled?: boolean
   className?: string
+  buttonClassName?: string
+  inputClassName?: string
 }
 
 function InlineRenameImpl({
@@ -25,6 +27,8 @@ function InlineRenameImpl({
   onCommit,
   disabled = false,
   className,
+  buttonClassName,
+  inputClassName,
 }: InlineRenameProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)
@@ -86,8 +90,10 @@ function InlineRenameImpl({
           "nodrag min-w-0 truncate rounded-sm px-0.5 text-left text-xs font-medium text-foreground transition-colors outline-none",
           !disabled &&
             "hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
-          className
+          className,
+          buttonClassName
         )}
+        onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation()
           if (!disabled) setEditing(true)
@@ -108,7 +114,8 @@ function InlineRenameImpl({
       value={draft}
       className={cn(
         "nodrag w-full min-w-0 rounded-sm border border-input bg-background px-1 py-0 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        className
+        className,
+        inputClassName
       )}
       onChange={(event) => setDraft(event.target.value)}
       onPointerDown={(event) => event.stopPropagation()}

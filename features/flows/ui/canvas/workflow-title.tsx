@@ -63,7 +63,13 @@ export function WorkflowTitle({
         value={optimisticName}
         onCommit={rename}
         disabled={!editable}
-        className="field-sizing-content h-7 w-auto max-w-80 rounded-md border border-transparent bg-transparent px-1.5 text-sm hover:border-border hover:bg-transparent focus-visible:ring-0"
+        className="field-sizing-content h-7 w-auto max-w-80 rounded-md px-1.5 text-sm"
+        buttonClassName={
+          editable
+            ? "border border-transparent bg-transparent hover:border-border hover:bg-transparent focus-visible:ring-0"
+            : "border border-transparent bg-transparent"
+        }
+        inputClassName="border-input bg-background focus:border-ring focus:ring-2 focus:ring-ring/50"
       />
     </Panel>
   )
