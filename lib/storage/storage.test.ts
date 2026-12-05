@@ -31,6 +31,7 @@ import {
   sanitizeFilename,
 } from "./keys"
 import type { ObjectStoragePort } from "./port"
+import { purgeStaleAssets } from "./purge"
 import { S3CompatibleStorageAdapter } from "./s3-adapter"
 import {
   assetContentPath,
@@ -376,5 +377,127 @@ describe("asset-service", () => {
         images: [{ id: ASSET_UUID, url: "https://evil.test/x", mimeType: "image/png" }],
       })
     ).rejects.toMatchObject({ code: "forbidden" })
+  })
+})
+
+describe("purgeStaleAssets", () => {
+  it("deletes R2 objects strictly before hard-deleting DB rows", async () => {
+    const fixedNow = new Date("2026-12-05T12:00:00.000Z")
+    const callOrder: string[] = []
+    const storage = createMockStorage()
+    vi.mocked(storage.deleteObjects).mockImplementation(async () => {
+      callOrder.push("deleteObjects")
+    })
+
+    const listAssetsForPurge = vi.fn(async () => [
+      { id: "asset_1", bucketKey: "orgs/o1/a1.png" },
+      { id: "asset_2", bucketKey: "orgs/o1/a2.png" },
+    ])
+    const hardDeleteAssetsByIds = vi.fn(async (ids: readonly string[]) => {
+      callOrder.push("hardDeleteAssetsByIds")
+      return ids.length
+    })
+
+    const result = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+      now: () => fixedNow,
+    })
+
+    const expectedGraceCutoff = new Date(
+      fixedNow.getTime() - 24 * 60 * 60 * 1000
+    )
+    expect(listAssetsForPurge).toHaveBeenCalledWith({
+      pendingBefore: expectedGraceCutoff,
+      deletedBefore: expectedGraceCutoff,
+      expiredBefore: fixedNow,
+      limit: 500,
+    })
+    expect(callOrder).toEqual(["deleteObjects", "hardDeleteAssetsByIds"])
+    expect(storage.deleteObjects).toHaveBeenCalledWith([
+      "orgs/o1/a1.png",
+      "orgs/o1/a2.png",
+    ])
+    expect(hardDeleteAssetsByIds).toHaveBeenCalledWith(["asset_1", "asset_2"])
+    expect(result).toEqual({
+      scannedCount: 2,
+      deletedCount: 2,
+      failedCount: 0,
+    })
+  })
+
+  it("isolates batch R2 failures per key and never deletes DB rows for failed keys", async () => {
+    const storage = createMockStorage()
+    vi.mocked(storage.deleteObjects).mockImplementation(async (keys) => {
+      if (keys.length > 1) {
+        throw new Error("batch delete failed")
+      }
+      if (keys[0] === "orgs/o1/fail.png") {
+        throw new Error("key delete failed")
+      }
+    })
+
+    const listAssetsForPurge = vi.fn(async () => [
+      { id: "asset_1", bucketKey: "orgs/o1/ok1.png" },
+      { id: "asset_2", bucketKey: "orgs/o1/fail.png" },
+      { id: "asset_3", bucketKey: "orgs/o1/ok2.png" },
+    ])
+    const hardDeleteAssetsByIds = vi.fn(
+      async (ids: readonly string[]) => ids.length
+    )
+
+    const result = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+    })
+
+    expect(storage.deleteObjects).toHaveBeenCalledTimes(4)
+    expect(hardDeleteAssetsByIds).toHaveBeenCalledOnce()
+    expect(hardDeleteAssetsByIds).toHaveBeenCalledWith(["asset_1", "asset_3"])
+    expect(result).toEqual({
+      scannedCount: 3,
+      deletedCount: 2,
+      failedCount: 1,
+    })
+  })
+
+  it("skips storage and DB calls when no assets are due and skips DB delete when all R2 deletes fail", async () => {
+    const storage = createMockStorage()
+    const listAssetsForPurge = vi.fn(
+      async (): Promise<Array<{ id: string; bucketKey: string }>> => []
+    )
+    const hardDeleteAssetsByIds = vi.fn(async () => 0)
+
+    const emptyResult = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+    })
+    expect(emptyResult).toEqual({
+      scannedCount: 0,
+      deletedCount: 0,
+      failedCount: 0,
+    })
+    expect(storage.deleteObjects).not.toHaveBeenCalled()
+    expect(hardDeleteAssetsByIds).not.toHaveBeenCalled()
+
+    vi.mocked(storage.deleteObjects).mockRejectedValue(new Error("r2 down"))
+    listAssetsForPurge.mockResolvedValue([
+      { id: "asset_1", bucketKey: "orgs/o1/fail1.png" },
+    ])
+
+    const allFailedResult = await purgeStaleAssets({
+      storage,
+      listAssetsForPurge,
+      hardDeleteAssetsByIds,
+    })
+    expect(allFailedResult).toEqual({
+      scannedCount: 1,
+      deletedCount: 0,
+      failedCount: 1,
+    })
+    expect(hardDeleteAssetsByIds).not.toHaveBeenCalled()
   })
 })

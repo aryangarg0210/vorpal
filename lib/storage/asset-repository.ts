@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, like, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, isNotNull, like, lt, or, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import { assets } from "@/lib/db/schema"
@@ -213,4 +213,53 @@ export async function listReadyOrgAssets(
     )
     .orderBy(desc(assets.createdAt), desc(assets.id))
     .limit(limit)
+}
+
+export async function listAssetsForPurge(input: {
+  pendingBefore: Date
+  deletedBefore: Date
+  expiredBefore: Date
+  limit?: number
+}): Promise<Pick<AssetRow, "id" | "bucketKey">[]> {
+  const limit = input.limit ?? 500
+  if (limit <= 0) return []
+
+  return db
+    .select({
+      id: assets.id,
+      bucketKey: assets.bucketKey,
+    })
+    .from(assets)
+    .where(
+      or(
+        and(
+          eq(assets.status, "pending"),
+          lt(assets.createdAt, input.pendingBefore)
+        ),
+        and(
+          eq(assets.status, "deleted"),
+          isNotNull(assets.deletedAt),
+          lt(assets.deletedAt, input.deletedBefore)
+        ),
+        and(
+          eq(assets.status, "ready"),
+          isNotNull(assets.expiresAt),
+          lt(assets.expiresAt, input.expiredBefore)
+        )
+      )
+    )
+    .limit(limit)
+}
+
+export async function hardDeleteAssetsByIds(
+  ids: readonly string[]
+): Promise<number> {
+  if (ids.length === 0) return 0
+
+  const deleted = await db
+    .delete(assets)
+    .where(inArray(assets.id, [...ids]))
+    .returning({ id: assets.id })
+
+  return deleted.length
 }
