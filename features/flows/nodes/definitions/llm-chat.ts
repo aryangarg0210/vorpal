@@ -15,40 +15,373 @@
  * them here is what lets the task be added later without touching the canvas.
  */
 
-import { defineNode } from "../registries/definition"
+import { defineNode, type NodeVariant } from "../registries/definition"
+import type { ControlOption } from "../registries/controls"
 import { input, output } from "../registries/ports"
 import { nodeRegistry } from "../registries/registry"
 
 export const LLM_CHAT_NODE_TYPE = "llm.chat"
 
 /**
- * The model dropdown, and the variant ids it selects between.
+ * Shared by every provider's variants; merged over the node's own contract.
  *
- * Values are the exact ids the `@ai-sdk/google` provider takes, so the task can
- * hand a variant id straight to `google(id)` with no translation table in
- * between. Keeping them identical is the reason a variant id is a model id
- * rather than a friendly slug.
- */
-const GEMINI_MODELS = [
-  { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
-  { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
-  { value: "gemini-3.7-flash", label: "Gemini 3.7 Flash", badge: "new" },
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }, // paid keys only
-  { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-] as const
-
-/**
- * Shared by every Gemini variant; merged over the node's own contract.
- *
- * Exported for the task that serves these variants. Its queue name is derived
- * from `provider`, and so is the queue the orchestrator dispatches to — both
- * have to read it from here, or the dispatch names a queue the worker never
- * declared and Trigger.dev refuses it.
+ * Exported for the tasks that serve these variants. Their queue names are
+ * derived from `provider`, and so are the queues the orchestrator dispatches
+ * to — both have to read them from here, or the dispatch names a queue the
+ * worker never declared and Trigger.dev refuses it.
  */
 export const GEMINI_EXECUTION = {
   provider: "google",
   taskId: "llm.gemini.chat",
 } as const
+
+export const OPENAI_EXECUTION = {
+  provider: "openai",
+  taskId: "llm.openai.chat",
+} as const
+
+export const ANTHROPIC_EXECUTION = {
+  provider: "anthropic",
+  taskId: "llm.anthropic.chat",
+} as const
+
+const GEMINI_KEYWORDS = ["gemini", "google"] as const
+const OPENAI_KEYWORDS = ["openai", "chatgpt", "gpt"] as const
+const ANTHROPIC_KEYWORDS = ["anthropic", "claude"] as const
+
+function reasoningEffortPort(
+  efforts: readonly string[],
+  defaultValue = "default"
+) {
+  return input.select(
+    "reasoning_effort",
+    [
+      { value: "default", label: "Default" },
+      ...efforts.map((effort) => ({
+        value: effort,
+        label: effort.charAt(0).toUpperCase() + effort.slice(1),
+      })),
+    ],
+    {
+      label: "Reasoning Effort",
+      group: "settings",
+      order: 17,
+      defaultValue,
+      tooltip: "Controls how much internal reasoning the model performs before answering.",
+    }
+  )
+}
+
+const OPENAI_FULL_EFFORTS = [
+  "none",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const
+const OPENAI_REQUIRED_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
+const OPENAI_54_EFFORTS = ["none", "low", "medium", "high", "xhigh"] as const
+const ANTHROPIC_5_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
+const ANTHROPIC_46_EFFORTS = ["low", "medium", "high", "max"] as const
+
+// Reasoning-enabled OpenAI models use the Responses API without sampling or stop sequences.
+const OPENAI_REASONING_OMIT = [
+  "video",
+  "audio",
+  "temperature",
+  "top_p",
+  "top_k",
+  "stop_sequences",
+] as const
+
+const OPENAI_SAMPLING_OMIT = [
+  "video",
+  "audio",
+  "top_k",
+  "stop_sequences",
+] as const
+
+// Claude 5 models use adaptive thinking and reject sampling controls and schemaless JSON mode.
+const ANTHROPIC_ADAPTIVE_OMIT = [
+  "video",
+  "audio",
+  "temperature",
+  "top_p",
+  "top_k",
+  "json_mode",
+] as const
+
+// Anthropic rejects requests setting both temperature and top_p on Claude 4.5/4.6.
+const ANTHROPIC_SAMPLING_INPUTS = {
+  omit: ["video", "audio", "top_p", "json_mode"],
+  patch: {
+    temperature: {
+      control: {
+        kind: "slider" as const,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        precision: 2,
+        showValue: true,
+      },
+      validation: { min: 0, max: 1 },
+    },
+  },
+} as const
+
+type ModelEntrySpec = Omit<NodeVariant, "icon" | "keywords" | "execution">
+
+type ProviderModelCatalog = {
+  options: readonly ControlOption[]
+  variants: readonly NodeVariant[]
+}
+
+function buildProviderCatalog(
+  group: "Google" | "OpenAI" | "Anthropic",
+  keywords: readonly string[],
+  execution: NodeVariant["execution"],
+  models: readonly ModelEntrySpec[]
+): ProviderModelCatalog {
+  return {
+    options: models.map((model) => ({
+      value: model.id,
+      label: model.label,
+      group,
+      ...(model.badge ? { badge: model.badge } : {}),
+    })),
+    variants: models.map((model) => ({
+      ...model,
+      icon: "sparkles",
+      keywords,
+      execution,
+    })),
+  }
+}
+
+const GOOGLE_CATALOG = buildProviderCatalog(
+  "Google",
+  GEMINI_KEYWORDS,
+  GEMINI_EXECUTION,
+  [
+    {
+      id: "gemini-3.5-flash",
+      label: "Gemini 3.5 Flash",
+      description: "Fast and multimodal. The default for most flows.",
+      capabilities: ["vision", "audio", "video", "tools", "json-mode"],
+    },
+    {
+      id: "gemini-3.5-flash-lite",
+      label: "Gemini 3.5 Flash Lite",
+      description: "Cheapest tier. Text and images only.",
+      capabilities: ["vision", "json-mode"],
+      inputs: { omit: ["audio", "video"] },
+    },
+    {
+      id: "gemini-3.7-flash",
+      label: "Gemini 3.7 Flash",
+      description: "Newest Flash generation.",
+      badge: "new",
+      capabilities: ["vision", "audio", "video", "tools", "json-mode"],
+    },
+    {
+      id: "gemini-2.5-pro",
+      label: "Gemini 2.5 Pro",
+      description: "Strongest reasoning. Requires a billed API key.",
+      // Paid-only quota on Google's API; surface warning badge in palette.
+      badge: "paid",
+      capabilities: ["vision", "audio", "video", "tools", "json-mode"],
+      defaults: { temperature: 1 },
+    },
+    {
+      id: "gemini-2.5-flash",
+      label: "Gemini 2.5 Flash",
+      description: "Previous generation, still widely used.",
+      capabilities: ["vision", "audio", "video", "tools", "json-mode"],
+    },
+  ]
+)
+
+const OPENAI_CATALOG = buildProviderCatalog(
+  "OpenAI",
+  OPENAI_KEYWORDS,
+  OPENAI_EXECUTION,
+  [
+    {
+      id: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      description:
+        "OpenAI flagship reasoning model for complex coding and multi-step tasks.",
+      badge: "new",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_REQUIRED_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2 Sol",
+      description: "Balanced OpenAI flagship for everyday workflows and agents.",
+      badge: "new",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_REQUIRED_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-6.1-terra",
+      label: "GPT-6.1 Terra",
+      description:
+        "Fast OpenAI model optimized for visual reasoning and automation.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_FULL_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-6-luna",
+      label: "GPT-6 Luna",
+      description:
+        "Fastest, most cost-effective GPT-6 tier for high-volume flows.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_FULL_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-5.4",
+      label: "GPT-5.4",
+      description: "Previous-generation OpenAI frontier reasoning model.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_54_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-5.4-mini",
+      label: "GPT-5.4 Mini",
+      description: "Compact GPT-5.4 tier for fast, low-cost runs.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: {
+        omit: OPENAI_REASONING_OMIT,
+        add: [reasoningEffortPort(OPENAI_54_EFFORTS)],
+      },
+    },
+    {
+      id: "gpt-4.1",
+      label: "GPT-4.1",
+      description:
+        "Non-reasoning GPT-4.1 with full temperature and top-p control.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: { omit: OPENAI_SAMPLING_OMIT },
+    },
+    {
+      id: "gpt-4o",
+      label: "GPT-4o",
+      description: "Multimodal GPT-4o with temperature and top-p control.",
+      capabilities: ["vision", "tools", "json-mode"],
+      inputs: { omit: OPENAI_SAMPLING_OMIT },
+    },
+  ]
+)
+
+const ANTHROPIC_CATALOG = buildProviderCatalog(
+  "Anthropic",
+  ANTHROPIC_KEYWORDS,
+  ANTHROPIC_EXECUTION,
+  [
+    {
+      id: "claude-fable-5-2",
+      label: "Claude Fable 5.2",
+      description:
+        "Anthropic highest-tier model for deep reasoning and long-horizon tasks.",
+      badge: "new",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        omit: ANTHROPIC_ADAPTIVE_OMIT,
+        add: [reasoningEffortPort(ANTHROPIC_5_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      description: "Flagship Claude Opus for complex coding and knowledge work.",
+      badge: "new",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        omit: ANTHROPIC_ADAPTIVE_OMIT,
+        add: [reasoningEffortPort(ANTHROPIC_5_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-sonnet-5-5",
+      label: "Claude Sonnet 5.5",
+      description:
+        "Best balance of speed and intelligence for general Anthropic workflows.",
+      badge: "new",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        omit: ANTHROPIC_ADAPTIVE_OMIT,
+        add: [reasoningEffortPort(ANTHROPIC_5_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-haiku-5-5",
+      label: "Claude Haiku 5.5",
+      description: "Fastest, most cost-effective Claude 5 model.",
+      badge: "new",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        omit: ANTHROPIC_ADAPTIVE_OMIT,
+        add: [reasoningEffortPort(ANTHROPIC_5_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-opus-4-6",
+      label: "Claude Opus 4.6",
+      description: "Previous-generation Opus with temperature and top-k controls.",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        ...ANTHROPIC_SAMPLING_INPUTS,
+        add: [reasoningEffortPort(ANTHROPIC_46_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-sonnet-4-6",
+      label: "Claude Sonnet 4.6",
+      description:
+        "Previous-generation Sonnet with temperature and top-k controls.",
+      capabilities: ["vision", "tools"],
+      inputs: {
+        ...ANTHROPIC_SAMPLING_INPUTS,
+        add: [reasoningEffortPort(ANTHROPIC_46_EFFORTS)],
+      },
+    },
+    {
+      id: "claude-haiku-4-5",
+      label: "Claude Haiku 4.5",
+      description:
+        "Previous-generation Haiku with temperature and top-k controls.",
+      capabilities: ["vision", "tools"],
+      inputs: ANTHROPIC_SAMPLING_INPUTS,
+    },
+  ]
+)
+
+const CATALOGS = [GOOGLE_CATALOG, OPENAI_CATALOG, ANTHROPIC_CATALOG] as const
+
+const LLM_MODELS: readonly ControlOption[] = CATALOGS.flatMap(
+  (catalog) => catalog.options
+)
+
+const LLM_VARIANTS: readonly NodeVariant[] = CATALOGS.flatMap(
+  (catalog) => catalog.variants
+)
 
 export const llmChatNode = defineNode({
   type: LLM_CHAT_NODE_TYPE,
@@ -58,7 +391,7 @@ export const llmChatNode = defineNode({
   behavior: "action",
   domain: "text",
   category: { group: "llm-call" },
-  keywords: ["llm", "chat", "completion", "prompt", "gemini", "google", "ai"],
+  keywords: ["llm", "chat", "completion", "prompt", "ai"],
   status: "experimental",
 
   // Collapsed, which is what keeps the sampling knobs out of the node's resting
@@ -111,7 +444,7 @@ export const llmChatNode = defineNode({
     // The variant selector. An ordinary port, so the choice is savable, wirable
     // and validated like every other value instead of being a second channel of
     // state beside `variantId`.
-    input.select("model", GEMINI_MODELS, {
+    input.select("model", LLM_MODELS, {
       label: "Model",
       required: true,
       group: "settings",
@@ -191,60 +524,7 @@ export const llmChatNode = defineNode({
     // People look for "Gemini", not for "LLM Call", so each model earns its own
     // row in the add-node menu.
     listInPalette: true,
-    options: [
-      {
-        id: "gemini-3.5-flash",
-        label: "Gemini 3.5 Flash",
-        description: "Fast and multimodal. The default for most flows.",
-        icon: "sparkles",
-        capabilities: ["vision", "audio", "video", "tools", "json-mode"],
-        execution: GEMINI_EXECUTION,
-      },
-      {
-        id: "gemini-3.5-flash-lite",
-        label: "Gemini 3.5 Flash Lite",
-        description: "Cheapest tier. Text and images only.",
-        icon: "sparkles",
-        capabilities: ["vision", "json-mode"],
-        // The lite tier takes no audio or video, so those ports simply are not
-        // there — a missing handle explains itself better than a run-time
-        // refusal after someone has waited in a queue.
-        inputs: { omit: ["audio", "video"] },
-        execution: GEMINI_EXECUTION,
-      },
-      {
-        id: "gemini-3.7-flash",
-        label: "Gemini 3.7 Flash",
-        description: "Newest Flash generation.",
-        icon: "sparkles",
-        badge: "new",
-        capabilities: ["vision", "audio", "video", "tools", "json-mode"],
-        execution: GEMINI_EXECUTION,
-      },
-      {
-        id: "gemini-2.5-pro",
-        label: "Gemini 2.5 Pro",
-        description: "Strongest reasoning. Requires a billed API key.",
-        icon: "sparkles",
-        // Google grants the Pro tiers *zero* free-tier quota — 0 requests per
-        // minute and 0 per day, not a small allowance. On an unbilled key this
-        // variant fails on the first call with a quota error that names neither
-        // the plan nor the model, so the badge is the only warning a user gets
-        // before spending a run finding out.
-        badge: "paid",
-        capabilities: ["vision", "audio", "video", "tools", "json-mode"],
-        defaults: { temperature: 1 },
-        execution: GEMINI_EXECUTION,
-      },
-      {
-        id: "gemini-2.5-flash",
-        label: "Gemini 2.5 Flash",
-        description: "Previous generation, still widely used.",
-        icon: "sparkles",
-        capabilities: ["vision", "audio", "video", "tools", "json-mode"],
-        execution: GEMINI_EXECUTION,
-      },
-    ],
+    options: LLM_VARIANTS,
   },
 
   execution: {

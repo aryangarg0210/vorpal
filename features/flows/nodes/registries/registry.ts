@@ -311,6 +311,7 @@ export function paletteEntriesFor(
       // capability tags — "vision" should surface the models that have it.
       keywords: [
         ...definition.keywords,
+        ...(variant.keywords ?? []),
         ...(variant.capabilities ?? []),
         variant.id,
       ],

@@ -184,9 +184,8 @@ export function AssetPreview({
               className="max-h-32 w-full object-contain"
               fallbackIconName={fallbackIconName}
             />
-            <span className="absolute right-1.5 bottom-1.5 flex items-center gap-1 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium text-foreground opacity-0 shadow-xs transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+            <span className="absolute right-1.5 bottom-1.5 grid size-5 place-items-center rounded bg-background/85 text-foreground opacity-0 shadow-xs transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
               <Maximize2 className="size-2.5" />
-              Preview
             </span>
           </button>
 

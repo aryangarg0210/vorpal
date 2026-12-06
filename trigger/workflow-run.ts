@@ -79,7 +79,11 @@ import type { NodeRunPayload } from "./nodes/node-task"
 // Importing a node task gives the batch call a concrete task type to key its
 // result types off. Every task built by `defineNodeTask` shares one payload and
 // one output shape, so any of them describes all of them.
-import { llmGeminiChatTask } from "./nodes/llm"
+import type {
+  llmAnthropicChatTask,
+  llmGeminiChatTask,
+  llmOpenAiChatTask,
+} from "./nodes/llm"
 import type { mediaAiTask, mediaImageTask } from "./nodes/media"
 
 export type WorkflowRunPayload = {
@@ -629,7 +633,11 @@ async function runLevel(
 
     const { runs } = await withBatchBackoff(() =>
       batch.triggerAndWait<
-        typeof llmGeminiChatTask | typeof mediaImageTask | typeof mediaAiTask
+        | typeof llmGeminiChatTask
+        | typeof llmOpenAiChatTask
+        | typeof llmAnthropicChatTask
+        | typeof mediaImageTask
+        | typeof mediaAiTask
       >(chunk)
     )
 

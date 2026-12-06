@@ -5,7 +5,9 @@ import { memo, useMemo } from "react"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
@@ -26,6 +28,44 @@ import type { ControlProps } from "./types"
  */
 const EMPTY_OPTIONS: readonly ControlOption[] = []
 
+function renderOption(option: ControlOption) {
+  return (
+    <SelectItem
+      key={option.value}
+      value={option.value}
+      disabled={option.disabled}
+      className="text-xs"
+    >
+      <span className="truncate">{option.label}</span>
+      {option.badge ? (
+        <span className="ml-1.5 shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] text-muted-foreground">
+          {option.badge}
+        </span>
+      ) : null}
+    </SelectItem>
+  )
+}
+
+function groupOptions(
+  options: readonly ControlOption[]
+): { label: string | undefined; options: ControlOption[] }[] {
+  const buckets: { label: string | undefined; options: ControlOption[] }[] = []
+  const byLabel = new Map<string | undefined, ControlOption[]>()
+
+  for (const option of options) {
+    const existing = byLabel.get(option.group)
+    if (existing) {
+      existing.push(option)
+    } else {
+      const list = [option]
+      byLabel.set(option.group, list)
+      buckets.push({ label: option.group, options: list })
+    }
+  }
+
+  return buckets
+}
+
 function SelectControlImpl({
   id,
   control,
@@ -36,12 +76,13 @@ function SelectControlImpl({
   // Derived together and memoised on `control` alone. Splitting them would let
   // the empty fallback allocate a fresh array each render, which is a new
   // dependency identity and re-runs the mapping for every node on the canvas.
-  const { options, items } = useMemo(() => {
+  const { groups, hasGroups, items } = useMemo(() => {
     const list: readonly ControlOption[] =
       control.kind === "select" ? control.options : EMPTY_OPTIONS
 
     return {
-      options: list,
+      groups: groupOptions(list),
+      hasGroups: list.some((option) => option.group !== undefined),
       // Base UI renders the *label* in the trigger only when handed the
       // value→label mapping; without it the closed select shows the raw id.
       items: list.map((option) => ({
@@ -80,21 +121,18 @@ function SelectControlImpl({
         </SelectTrigger>
 
         <SelectContent align="start">
-          {options.map((option) => (
-            <SelectItem
-              key={option.value}
-              value={option.value}
-              disabled={option.disabled}
-              className="text-xs"
-            >
-              <span className="truncate">{option.label}</span>
-              {option.badge ? (
-                <span className="ml-1.5 shrink-0 rounded-sm bg-muted px-1 py-px text-[10px] text-muted-foreground">
-                  {option.badge}
-                </span>
-              ) : null}
-            </SelectItem>
-          ))}
+          {hasGroups
+            ? groups.map((bucket) =>
+                bucket.label ? (
+                  <SelectGroup key={bucket.label}>
+                    <SelectLabel>{bucket.label}</SelectLabel>
+                    {bucket.options.map(renderOption)}
+                  </SelectGroup>
+                ) : (
+                  bucket.options.map(renderOption)
+                )
+              )
+            : groups.flatMap((bucket) => bucket.options.map(renderOption))}
         </SelectContent>
       </Select>
     </div>

@@ -76,6 +76,8 @@ export type NodeVariant = {
   label: string
   description?: string
   icon?: string
+  /** Extra search terms specific to this variant (e.g. provider aliases). */
+  keywords?: readonly string[]
   /** Short trailing marker in the palette, e.g. "new", "preview". */
   badge?: string
   status?: NodeStatus
