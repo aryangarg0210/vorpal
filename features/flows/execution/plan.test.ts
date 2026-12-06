@@ -7,6 +7,7 @@ import {
 } from "@/features/flows/nodes/definitions"
 import {
   createNodeInstance,
+  nodeRegistry,
   OPEN_SLOT_PORT_ID,
   type NodeInstanceData,
   type PortValue,
@@ -409,6 +410,102 @@ describe("planExecution", () => {
 
       expect(codes(plan)).toEqual(["unknown-target"])
       expect(plan.runnable).toBe(false)
+    })
+  })
+
+  describe("provider variants", () => {
+    it("resolves OpenAI reasoning variants to llm.openai.chat with provider-specific ports", () => {
+      const openaiNode: RawNode = {
+        id: "llm",
+        type: llmChatNode.type,
+        data: createNodeInstance(llmChatNode, { variantId: "gpt-6.2-sol" }),
+      }
+      const plan = planExecution({
+        nodes: [requestInstance(), openaiNode, responseInstance()],
+        edges: [
+          edge("e1", "request", "field_1", "llm", "prompt"),
+          edge("e2", "llm", "response", "response", "result_1"),
+        ],
+      })
+
+      expect(codes(plan)).toEqual([])
+      const planned = plan.nodes.find((n) => n.id === "llm")!
+      expect(planned.execution.taskId).toBe("llm.openai.chat")
+      expect(planned.execution.provider).toBe("openai")
+      expect(planned.variantId).toBe("gpt-6.2-sol")
+
+      const inputIds = planned.resolved.inputs.map((port) => port.id)
+      expect(inputIds).toContain("reasoning_effort")
+      expect(inputIds).toContain("json_mode")
+      expect(inputIds).not.toContain("video")
+      expect(inputIds).not.toContain("audio")
+      expect(inputIds).not.toContain("top_k")
+      expect(inputIds).not.toContain("temperature")
+      expect(inputIds).not.toContain("top_p")
+      expect(inputIds).not.toContain("stop_sequences")
+    })
+
+    it("resolves Anthropic variants to llm.anthropic.chat with provider-specific ports", () => {
+      const claude5Node: RawNode = {
+        id: "claude5",
+        type: llmChatNode.type,
+        data: createNodeInstance(llmChatNode, { variantId: "claude-sonnet-5-5" }),
+      }
+      const claude46Node: RawNode = {
+        id: "claude46",
+        type: llmChatNode.type,
+        data: createNodeInstance(llmChatNode, { variantId: "claude-sonnet-4-6" }),
+      }
+      const plan = planExecution({
+        nodes: [
+          requestInstance(),
+          claude5Node,
+          claude46Node,
+          responseInstance("response", 2),
+        ],
+        edges: [
+          edge("e1", "request", "field_1", "claude5", "prompt"),
+          edge("e2", "request", "field_1", "claude46", "prompt"),
+          edge("e3", "claude5", "response", "response", "result_1"),
+          edge("e4", "claude46", "response", "response", "result_2"),
+        ],
+      })
+
+      expect(codes(plan)).toEqual([])
+      const planned5 = plan.nodes.find((n) => n.id === "claude5")!
+      expect(planned5.execution.taskId).toBe("llm.anthropic.chat")
+      expect(planned5.execution.provider).toBe("anthropic")
+      const inputs5 = planned5.resolved.inputs.map((port) => port.id)
+      expect(inputs5).toContain("reasoning_effort")
+      expect(inputs5).toContain("stop_sequences")
+      expect(inputs5).not.toContain("json_mode")
+      expect(inputs5).not.toContain("temperature")
+      expect(inputs5).not.toContain("video")
+      expect(inputs5).not.toContain("audio")
+
+      const planned46 = plan.nodes.find((n) => n.id === "claude46")!
+      const temp46 = planned46.resolved.inputs.find((p) => p.id === "temperature")
+      expect(temp46?.validation?.max).toBe(1)
+      expect(planned46.resolved.inputs.map((p) => p.id)).not.toContain("top_p")
+    })
+
+    it("scopes palette search by provider aliases", () => {
+      const openaiResults = nodeRegistry.search("chatgpt")
+      const anthropicResults = nodeRegistry.search("claude")
+      const geminiResults = nodeRegistry.search("gemini")
+
+      expect(openaiResults.length).toBeGreaterThan(0)
+      expect(openaiResults.every((entry) => entry.variantId?.startsWith("gpt-"))).toBe(
+        true
+      )
+      expect(anthropicResults.length).toBeGreaterThan(0)
+      expect(
+        anthropicResults.every((entry) => entry.variantId?.startsWith("claude-"))
+      ).toBe(true)
+      expect(geminiResults.length).toBeGreaterThan(0)
+      expect(
+        geminiResults.every((entry) => entry.variantId?.startsWith("gemini-"))
+      ).toBe(true)
     })
   })
 })

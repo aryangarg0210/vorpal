@@ -340,7 +340,7 @@ function Submenu({
         visibility: top === null ? "hidden" : undefined,
       }}
       className={cn(
-        "absolute w-56 rounded-xl bg-popover p-1.5 text-popover-foreground",
+        "absolute max-h-[min(26rem,60vh)] w-56 overflow-y-auto overscroll-contain rounded-xl bg-popover p-1.5 text-popover-foreground",
         MENU_SURFACE_CLASS
       )}
     >

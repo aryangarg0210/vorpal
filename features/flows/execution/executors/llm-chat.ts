@@ -15,18 +15,32 @@
  *     part any more.
  */
 
+import { createAnthropic } from "@ai-sdk/anthropic"
 import { createGoogle } from "@ai-sdk/google"
+import { createOpenAI } from "@ai-sdk/openai"
 import {
   APICallError,
   createDownload,
   DownloadError,
   generateText,
+  LoadAPIKeyError,
+  Output,
   type Experimental_DownloadFunction,
+  type LanguageModel,
   type ModelMessage,
 } from "ai"
 
-import { LLM_CHAT_NODE_TYPE } from "../../nodes/definitions/llm-chat"
-import { isAssetRef, type AssetRef, type PortValue } from "../../nodes/registries"
+import {
+  GEMINI_EXECUTION,
+  LLM_CHAT_NODE_TYPE,
+  llmChatNode,
+} from "../../nodes/definitions/llm-chat"
+import {
+  findVariant,
+  isAssetRef,
+  type AssetRef,
+  type PortValue,
+} from "../../nodes/registries"
 import {
   PermanentExecutorError,
   registerExecutor,
@@ -46,6 +60,119 @@ const google = createGoogle({
   apiKey:
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY,
 })
+
+const openai = createOpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+})
+
+const anthropic = createAnthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY,
+})
+
+type GenerateTextCall = Parameters<typeof generateText>[0]
+type ProviderOptions = GenerateTextCall["providerOptions"]
+
+type LlmCallRequest = {
+  modelId: string
+  prompt: string
+  instructions: string | undefined
+  temperature: number | undefined
+  topP: number | undefined
+  topK: number | undefined
+  maxOutputTokens: number | undefined
+  stopSequences: string[] | undefined
+  jsonMode: boolean
+  reasoningEffort: string | undefined
+}
+
+type LlmProviderStrategy = {
+  createModel: (modelId: string) => LanguageModel
+  prepareCall: (request: LlmCallRequest) => {
+    instructions?: string
+    temperature?: number
+    topP?: number
+    topK?: number
+    maxOutputTokens?: number
+    stopSequences?: string[]
+    providerOptions?: ProviderOptions
+    output?: GenerateTextCall["output"]
+  }
+}
+
+const PROVIDER_STRATEGIES: Readonly<Record<string, LlmProviderStrategy>> = {
+  google: {
+    createModel: (modelId) => google(modelId),
+    prepareCall: (req) => ({
+      instructions: req.instructions,
+      temperature: req.temperature,
+      topP: req.topP,
+      topK: req.topK,
+      maxOutputTokens: req.maxOutputTokens,
+      stopSequences: req.stopSequences,
+      ...(req.jsonMode
+        ? { providerOptions: { google: { responseMimeType: "application/json" } } }
+        : {}),
+    }),
+  },
+  openai: {
+    createModel: (modelId) => openai(modelId),
+    prepareCall: (req) => ({
+      // OpenAI json_object mode requires the input or instructions to mention "json".
+      instructions:
+        req.jsonMode && !/json/i.test(`${req.instructions ?? ""}\n${req.prompt}`)
+          ? [req.instructions, "Respond with valid JSON."]
+              .filter(Boolean)
+              .join("\n\n")
+          : req.instructions,
+      temperature: req.temperature,
+      topP: req.topP,
+      maxOutputTokens: req.maxOutputTokens,
+      ...(req.reasoningEffort
+        ? { providerOptions: { openai: { reasoningEffort: req.reasoningEffort } } }
+        : {}),
+      ...(req.jsonMode ? { output: Output.json() } : {}),
+    }),
+  },
+  anthropic: {
+    createModel: (modelId) => anthropic(modelId),
+    prepareCall: (req) => {
+      const needsAdaptive =
+        req.reasoningEffort !== undefined && req.modelId.endsWith("-4-6")
+      const temperature = needsAdaptive ? undefined : req.temperature
+      return {
+        instructions: req.instructions,
+        temperature,
+        // Anthropic rejects requests setting both temperature and top_p on Claude 4.5/4.6.
+        topP:
+          temperature !== undefined || needsAdaptive ? undefined : req.topP,
+        topK: needsAdaptive ? undefined : req.topK,
+        maxOutputTokens: req.maxOutputTokens,
+        stopSequences: req.stopSequences,
+        ...(req.reasoningEffort
+          ? {
+              providerOptions: {
+                anthropic: {
+                  effort: req.reasoningEffort,
+                  ...(needsAdaptive ? { thinking: { type: "adaptive" } } : {}),
+                },
+              },
+            }
+          : {}),
+      }
+    },
+  },
+}
+
+function strategyFor(provider: string): LlmProviderStrategy {
+  const strategy = PROVIDER_STRATEGIES[provider]
+  if (!strategy) {
+    throw new PermanentExecutorError(
+      LLM_CHAT_NODE_TYPE,
+      `Unsupported LLM provider "${provider}".`
+    )
+  }
+  return strategy
+}
 
 /** The variant id is the provider's model id, which is why no mapping exists. */
 const DEFAULT_MODEL = "gemini-3.5-flash"
@@ -150,6 +277,9 @@ function assertHttpsAsset(asset: AssetRef): void {
  * and the task stops rather than spending its retry budget on it.
  */
 function classify(error: unknown): unknown {
+  if (LoadAPIKeyError.isInstance(error)) {
+    return new PermanentExecutorError(LLM_CHAT_NODE_TYPE, error.message)
+  }
   if (APICallError.isInstance(error) && !error.isRetryable) {
     return new PermanentExecutorError(
       LLM_CHAT_NODE_TYPE,
@@ -184,114 +314,127 @@ function describeWarning(warning: unknown): string {
   return detail ? `${kind}: ${detail}` : kind
 }
 
-export const llmChatExecutor: NodeExecutor = {
-  type: LLM_CHAT_NODE_TYPE,
+export type LlmChatExecutorDeps = {
+  resolveModel?: (provider: string, modelId: string) => LanguageModel
+}
 
-  async execute(input) {
-    const { values } = input
+export function createLlmChatExecutor(
+  deps: LlmChatExecutorDeps = {}
+): NodeExecutor {
+  return {
+    type: LLM_CHAT_NODE_TYPE,
 
-    const prompt = asText(values.prompt)
-    if (!prompt) {
-      // The planner and `resolveInputs` both check this, so reaching it means
-      // something bypassed them. Failing loudly beats sending an empty prompt
-      // to a provider that will happily charge for answering it.
-      throw new Error("The prompt is empty.")
-    }
+    async execute(input) {
+      const { values } = input
 
-    // Media from every port that carries it, in the order the node lists them,
-    // so a model that weights position sees a stable ordering across runs.
-    const assets = [
-      ...assetsOf(values.images),
-      ...assetsOf(values.video),
-      ...assetsOf(values.audio),
-      ...assetsOf(values.file),
-    ]
-    assets.forEach(assertHttpsAsset)
+      const prompt = asText(values.prompt)
+      if (!prompt) {
+        // The planner and `resolveInputs` both check this, so reaching it means
+        // something bypassed them. Failing loudly beats sending an empty prompt
+        // to a provider that will happily charge for answering it.
+        throw new Error("The prompt is empty.")
+      }
 
-    const messages: ModelMessage[] = [
-      {
-        role: "user",
-        content: [
-          { type: "text", text: prompt },
-          // Assets are passed by URL rather than downloaded and inlined: they
-          // are already in object storage behind a signed URL, and pulling a
-          // twenty-megabyte video into this process to base64 it would cost the
-          // run its memory ceiling for nothing.
-          ...assets.map((asset) => ({
-            type: "file" as const,
-            mediaType: asset.mimeType,
-            data: asset.url,
-          })),
-        ],
-      },
-    ]
+      // Media from every port that carries it, in the order the node lists them,
+      // so a model that weights position sees a stable ordering across runs.
+      const assets = [
+        ...assetsOf(values.images),
+        ...assetsOf(values.video),
+        ...assetsOf(values.audio),
+        ...assetsOf(values.file),
+      ]
+      assets.forEach(assertHttpsAsset)
 
-    const jsonMode = values.json_mode === true
+      const messages: ModelMessage[] = [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            // Assets are passed by URL rather than downloaded and inlined: they
+            // are already in object storage behind a signed URL, and pulling a
+            // twenty-megabyte video into this process to base64 it would cost the
+            // run its memory ceiling for nothing.
+            ...assets.map((asset) => ({
+              type: "file" as const,
+              mediaType: asset.mimeType,
+              data: asset.url,
+            })),
+          ],
+        },
+      ]
 
-    const result = await generateText({
-      experimental_download: download,
-      model: google(input.variantId ?? DEFAULT_MODEL),
-      messages,
-      instructions: asText(values.system_prompt),
-      temperature: asNumber(values.temperature),
-      topP: asNumber(values.top_p),
-      topK: asNumber(values.top_k),
-      maxOutputTokens: asNumber(values.max_tokens),
-      stopSequences: stopSequencesOf(values.stop_sequences),
-      ...(jsonMode
-        ? {
-            providerOptions: {
-              google: { responseMimeType: "application/json" },
-            },
-          }
-        : {}),
-      // The task owns retrying, and it can see the whole node — attempt number,
-      // trace row, run state. A second retry loop inside the SDK would burn the
-      // task's budget invisibly and report one attempt where several happened.
-      maxRetries: 0,
-    }).catch((error: unknown) => {
-      throw classify(error)
-    })
+      const variant = findVariant(llmChatNode, input.variantId)
+      const modelId = variant?.id ?? DEFAULT_MODEL
+      const provider = variant?.execution?.provider ?? GEMINI_EXECUTION.provider
+      const strategy = strategyFor(provider)
+      const rawEffort = asText(values.reasoning_effort)
+      const callOptions = strategy.prepareCall({
+        modelId,
+        prompt,
+        instructions: asText(values.system_prompt),
+        temperature: asNumber(values.temperature),
+        topP: asNumber(values.top_p),
+        topK: asNumber(values.top_k),
+        maxOutputTokens: asNumber(values.max_tokens),
+        stopSequences: stopSequencesOf(values.stop_sequences),
+        jsonMode: values.json_mode === true,
+        reasoningEffort:
+          rawEffort && rawEffort !== "default" ? rawEffort : undefined,
+      })
 
-    // An empty completion is a failure, not an answer.
-    //
-    // Gemini 3.x reasons before it replies, and reasoning tokens are billed
-    // against `maxOutputTokens` — so a cap that is merely *small* produces
-    // `finishReason: "length"` with zero text tokens and a perfectly
-    // well-formed empty string. Returning that as a success is the worst
-    // available outcome: the node goes green, the empty value flows downstream
-    // as if it were the model's answer, and the run reports success with a
-    // blank response nobody can trace back to a token cap.
-    if (result.text.length === 0) {
-      const reasoningTokens = result.usage.outputTokenDetails?.reasoningTokens
-      if (result.finishReason === "length") {
+      const result = await generateText({
+        experimental_download: download,
+        model: deps.resolveModel
+          ? deps.resolveModel(provider, modelId)
+          : strategy.createModel(modelId),
+        messages,
+        ...callOptions,
+        // The task owns retrying, and it can see the whole node — attempt number,
+        // trace row, run state. A second retry loop inside the SDK would burn the
+        // task's budget invisibly and report one attempt where several happened.
+        maxRetries: 0,
+      }).catch((error: unknown) => {
+        throw classify(error)
+      })
+
+      // An empty completion is a failure, not an answer.
+      //
+      // Reasoning models bill reasoning tokens against `maxOutputTokens`, so a
+      // cap that is merely small can produce `finishReason: "length"` with zero
+      // text tokens. Surfacing that as a failure prevents silent blank answers.
+      if (result.text.length === 0) {
+        const reasoningTokens = result.usage.outputTokenDetails?.reasoningTokens
+        if (result.finishReason === "length") {
+          throw new PermanentExecutorError(
+            LLM_CHAT_NODE_TYPE,
+            `The model hit its token limit before producing an answer` +
+              (reasoningTokens
+                ? ` (${reasoningTokens} tokens went to reasoning).`
+                : ".") +
+              ` Raise Max Tokens on this node.`
+          )
+        }
         throw new PermanentExecutorError(
           LLM_CHAT_NODE_TYPE,
-          `The model hit its token limit before producing an answer` +
-            (reasoningTokens
-              ? ` (${reasoningTokens} tokens went to reasoning).`
-              : ".") +
-            ` Raise Max Tokens on this node.`
+          `The model returned nothing (${result.finishReason}). This usually means the prompt was refused.`
         )
       }
-      throw new PermanentExecutorError(
-        LLM_CHAT_NODE_TYPE,
-        `The model returned nothing (${result.finishReason}). This usually means the prompt was refused.`
-      )
-    }
 
-    return {
-      outputs: { response: result.text },
-      logs: [
-        `${result.usage.inputTokens ?? 0} in / ${result.usage.outputTokens ?? 0} out`,
-        // Rendered structurally rather than by matching on the warning union.
-        // These are one informational line in a run drawer, and the union gains
-        // members between SDK releases — a switch here would be a compile error
-        // on every upgrade in exchange for nothing a reader would notice.
-        ...(result.warnings ?? []).map(describeWarning),
-      ],
-    }
-  },
+      return {
+        outputs: { response: result.text },
+        logs: [
+          `${result.usage.inputTokens ?? 0} in / ${result.usage.outputTokens ?? 0} out`,
+          // Rendered structurally rather than by matching on the warning union.
+          // These are one informational line in a run drawer, and the union gains
+          // members between SDK releases — a switch here would be a compile error
+          // on every upgrade in exchange for nothing a reader would notice.
+          ...(result.warnings ?? []).map(describeWarning),
+        ],
+      }
+    },
+  }
 }
+
+export const llmChatExecutor: NodeExecutor = createLlmChatExecutor()
 
 registerExecutor(llmChatExecutor)
